@@ -75,6 +75,31 @@ class LDAPAuthBackend(AuthBackend):
         else:
             self.group_mappings = {}
 
+        # Explicit group DN(s) per role (``;`` separated). These win over GROUP_PATTERN.
+        self.explicit_groups: Dict[Role, List[str]] = {}
+        for role in (Role.ADMIN, Role.EDITOR, Role.LAUNCHER, Role.VIEWER):
+            raw = config.get(f"DAGSTER_AUTH_LDAP_GROUP_{role.name}")
+            dns = [dn.strip() for dn in str(raw).split(";") if dn.strip()] if raw else []
+            if dns:
+                self.explicit_groups[role] = dns
+
+        # Resolve nested group membership server-side (Active Directory matching rule).
+        self.nested_groups = (
+            str(config.get("DAGSTER_AUTH_LDAP_NESTED_GROUPS", "false")).lower() == "true"
+        )
+        # Refuse login for users that are in none of the configured groups (instead of VIEWER).
+        self.require_group = (
+            str(config.get("DAGSTER_AUTH_LDAP_REQUIRE_GROUP", "false")).lower() == "true"
+        )
+        # Attribute holding the canonical username (e.g. sAMAccountName). Default: as typed.
+        self.username_attribute = config.get("DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE")
+
+        if self.require_group and not (self.explicit_groups or self.group_mappings):
+            raise ValueError(
+                "DAGSTER_AUTH_LDAP_REQUIRE_GROUP=true needs at least one role group "
+                "(DAGSTER_AUTH_LDAP_GROUP_<ROLE> or DAGSTER_AUTH_LDAP_GROUP_PATTERN)"
+            )
+
         self.server = None
         self._init_server()
 
@@ -124,6 +149,10 @@ class LDAPAuthBackend(AuthBackend):
         display_name = self._first_value(attrs, "displayName")
         cn_value = self._first_value(attrs, "cn")
         full_name = display_name or cn_value or username
+        if self.username_attribute:
+            canonical = self._first_value(attrs, self.username_attribute)
+            if canonical:
+                username = canonical
 
         return AuthUser(
             username=username,
@@ -177,6 +206,11 @@ class LDAPAuthBackend(AuthBackend):
                 # Step 3 & 4: Attributes and Role
                 attrs = self._get_user_attributes(user_dn, conn)
                 role = self._determine_role(user_dn, attrs, conn=conn)
+                if role is None:
+                    logger.warning(
+                        f"LDAP: Login refused for '{username}': not a member of any mapped group"
+                    )
+                    return None
 
                 return self._build_auth_user(username, role, attrs)
             finally:
@@ -207,6 +241,8 @@ class LDAPAuthBackend(AuthBackend):
             try:
                 attrs = self._get_user_attributes(user_dn, conn)
                 role = self._determine_role(user_dn, attrs, conn=conn)
+                if role is None:
+                    return None
 
                 return self._build_auth_user(username, role, attrs)
             finally:
@@ -278,6 +314,8 @@ class LDAPAuthBackend(AuthBackend):
             attrs_to_fetch = ["cn", "displayName", "mail", "memberOf"]
             if self.role_attribute:
                 attrs_to_fetch.append(self.role_attribute)
+            if self.username_attribute and self.username_attribute not in attrs_to_fetch:
+                attrs_to_fetch.append(self.username_attribute)
 
             status, _, response, _ = conn.search(
                 search_base=user_dn,
@@ -307,26 +345,62 @@ class LDAPAuthBackend(AuthBackend):
             if owns_connection and conn is not None:
                 conn.unbind()
 
-    def _determine_role(self, user_dn: str, attrs: Dict[str, List[str]], conn=None) -> Role:
-        """
-        Determine role with fallback to manual group search.
-        """
-        # 1. Try to get groups from user attributes (standard memberOf)
-        member_of = [m.lower() for m in attrs.get("memberOf", [])]
+    _ROLE_PRIORITY = (Role.ADMIN, Role.EDITOR, Role.LAUNCHER, Role.VIEWER)
 
-        # 2. If member_of is empty, perform a Reverse Group Search (The OpenLDAP fix)
-        if not member_of and conn:
-            logger.debug(f"LDAP: memberOf empty for {user_dn}. Performing manual group search.")
-            member_of = self._get_user_groups_manually(user_dn)
+    def _groups_for(self, role: Role) -> List[str]:
+        """Group DNs that grant ``role``: explicit config first, else the pattern."""
+        explicit = self.explicit_groups.get(role)
+        if explicit:
+            return explicit
+        pattern_group = self.group_mappings.get(role)
+        return [pattern_group] if pattern_group else []
 
-        # 3. Check group mappings (Case-insensitive)
-        if member_of and self.group_mappings:
-            # Priority order: ADMIN > EDITOR > LAUNCHER > VIEWER
-            for role in [Role.ADMIN, Role.EDITOR, Role.LAUNCHER, Role.VIEWER]:
-                target_group = self.group_mappings.get(role)
-                if target_group and target_group.lower() in member_of:
-                    logger.info(f"LDAP: Role {role.name} assigned to {user_dn}")
-                    return role
+    def _determine_role(
+        self, user_dn: str, attrs: Dict[str, List[str]], conn=None
+    ) -> Optional[Role]:
+        """
+        Determine the user's role.
+
+        Returns ``None`` only when ``require_group`` is set and the user is in none of the
+        mapped groups; otherwise falls back to VIEWER.
+        """
+        role = self._match_role(user_dn, attrs, conn)
+        if role is not None:
+            return role
+
+        if self.require_group:
+            logger.warning(f"LDAP: No group match found for {user_dn}. Access refused.")
+            return None
+
+        logger.warning(f"LDAP: No group match found for {user_dn}. Defaulting to VIEWER.")
+        return Role.VIEWER
+
+    def _match_role(self, user_dn: str, attrs: Dict[str, List[str]], conn=None) -> Optional[Role]:
+        """Highest role the user qualifies for, or ``None`` if no group/attribute matches."""
+        has_group_config = bool(self.explicit_groups or self.group_mappings)
+
+        if has_group_config and self.nested_groups:
+            # Ask the directory per mapped group; transitive membership is resolved server-side.
+            # Errors propagate on purpose: a failed lookup must not silently change a role.
+            role = self._match_role_nested(user_dn)
+            if role is not None:
+                logger.info(f"LDAP: Role {role.name} assigned to {user_dn} (nested)")
+                return role
+        elif has_group_config:
+            # 1. Groups from the user's own attributes (standard memberOf)
+            member_of = [m.lower() for m in attrs.get("memberOf", [])]
+
+            # 2. If memberOf is empty, reverse group search (OpenLDAP doesn't populate it)
+            if not member_of and conn:
+                logger.debug(f"LDAP: memberOf empty for {user_dn}. Performing manual group search.")
+                member_of = self._get_user_groups_manually(user_dn)
+
+            # 3. Check group mappings (case-insensitive), highest role first
+            if member_of:
+                for role in self._ROLE_PRIORITY:
+                    if any(g.lower() in member_of for g in self._groups_for(role)):
+                        logger.info(f"LDAP: Role {role.name} assigned to {user_dn}")
+                        return role
 
         # 4. Fallback to Role Attribute if configured
         if self.role_attribute:
@@ -337,8 +411,52 @@ class LDAPAuthBackend(AuthBackend):
                 except KeyError:
                     pass
 
-        logger.warning(f"LDAP: No group match found for {user_dn}. Defaulting to VIEWER.")
-        return Role.VIEWER
+        return None
+
+    def _match_role_nested(self, user_dn: str) -> Optional[Role]:
+        """Check each mapped group with the AD LDAP_MATCHING_RULE_IN_CHAIN, highest role first."""
+        from ldap3 import SAFE_SYNC, Connection
+
+        conn = Connection(
+            self.server,
+            user=self.bind_dn,
+            password=self.bind_password,
+            client_strategy=SAFE_SYNC,
+            auto_bind=True,
+            receive_timeout=self._get_timeout(),
+        )
+        try:
+            for role in self._ROLE_PRIORITY:
+                for group_dn in self._groups_for(role):
+                    if self._is_nested_member(conn, group_dn, user_dn):
+                        return role
+            return None
+        finally:
+            conn.unbind()
+
+    @staticmethod
+    def _is_nested_member(conn, group_dn: str, user_dn: str) -> bool:
+        """True if ``user_dn`` is a direct or nested member of ``group_dn`` (Active Directory)."""
+        from ldap3.utils.conv import escape_filter_chars
+
+        status, result, response, _ = conn.search(
+            search_base=group_dn,
+            search_filter=f"(member:1.2.840.113556.1.4.1941:={escape_filter_chars(user_dn)})",
+            search_scope="BASE",
+            attributes=["cn"],
+            size_limit=1,
+        )
+        if not status:
+            # noSuchObject just means the group isn't there; anything else is a real error.
+            if isinstance(result, dict) and result.get("description") == "noSuchObject":
+                logger.warning(f"LDAP: Mapped group not found: {group_dn}")
+                return False
+            raise RuntimeError(f"LDAP nested group search failed for {group_dn}: {result}")
+        return any(
+            e.get("dn")
+            for e in (response or [])
+            if e.get("type", "searchResEntry") == "searchResEntry"
+        )
 
     def _get_domain_base_dn(self) -> str:
         """Extract domain base DN from user base DN (remove OU)."""
@@ -430,6 +548,8 @@ class LDAPAuthBackend(AuthBackend):
                     raw_attrs = entry.get("attributes", {})
                     username = self._first_value(raw_attrs, "cn", "unknown")
                     role = self._determine_role(entry["dn"], raw_attrs)
+                    if role is None:
+                        continue
 
                     users.append(
                         AuthUser(

@@ -25,6 +25,10 @@ class AuthConfig:
             ``DAGSTER_AUTH_COOKIE_SECURE``         Default: ``true``
             ``DAGSTER_AUTH_COOKIE_SAMESITE``       Default: ``lax``
 
+        **Run attribution:**
+            ``DAGSTER_AUTH_RUN_TAGS_ENABLED``      Default: ``true``
+            ``DAGSTER_AUTH_RUN_TAG_USER_KEY``      Default: ``dagster/user``
+
         **Backend selection:**
             ``DAGSTER_AUTH_BACKEND``               Default: ``sql``
                                                    One of: dummy, ldap, oauth, sqlite, sql, proxy
@@ -49,6 +53,15 @@ class AuthConfig:
             ``DAGSTER_AUTH_LDAP_CA_CERT``, ``DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE``,
             ``DAGSTER_AUTH_LDAP_GROUP_PATTERN``,
             ``DAGSTER_AUTH_LDAP_TIMEOUT``          Default: ``10`` (seconds)
+            ``DAGSTER_AUTH_LDAP_GROUP_ADMIN`` / ``_EDITOR`` / ``_LAUNCHER`` / ``_VIEWER``
+                                                   Explicit group DN(s) per role, separated by
+                                                   ``;``. Take precedence over ``GROUP_PATTERN``.
+            ``DAGSTER_AUTH_LDAP_NESTED_GROUPS``    Default: ``false``. Resolve nested group
+                                                   membership (Active Directory).
+            ``DAGSTER_AUTH_LDAP_REQUIRE_GROUP``    Default: ``false``. Refuse login when the user
+                                                   is in none of the mapped groups.
+            ``DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE`` Optional. Attribute used as the canonical
+                                                   username (e.g. ``sAMAccountName``).
 
         **Proxy auth (when backend=proxy):**
             ``DAGSTER_AUTH_PROXY_USER_HEADER``     Default: ``Remote-User``
@@ -145,6 +158,23 @@ class AuthConfig:
         self.DAGSTER_AUTH_LDAP_CA_CERT = os.getenv("DAGSTER_AUTH_LDAP_CA_CERT")
         self.DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE")
         self.DAGSTER_AUTH_LDAP_GROUP_PATTERN = os.getenv("DAGSTER_AUTH_LDAP_GROUP_PATTERN")
+        for _role in ("ADMIN", "EDITOR", "LAUNCHER", "VIEWER"):
+            setattr(
+                self,
+                f"DAGSTER_AUTH_LDAP_GROUP_{_role}",
+                os.getenv(f"DAGSTER_AUTH_LDAP_GROUP_{_role}"),
+            )
+        self.DAGSTER_AUTH_LDAP_NESTED_GROUPS = (
+            os.getenv("DAGSTER_AUTH_LDAP_NESTED_GROUPS", "false").lower() == "true"
+        )
+        self.DAGSTER_AUTH_LDAP_REQUIRE_GROUP = (
+            os.getenv("DAGSTER_AUTH_LDAP_REQUIRE_GROUP", "false").lower() == "true"
+        )
+        self.DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE")
+
+        # Run attribution (tags runs and backfills with the launching user)
+        self.RUN_TAGS_ENABLED = os.getenv("DAGSTER_AUTH_RUN_TAGS_ENABLED", "true").lower() == "true"
+        self.RUN_TAG_USER_KEY = os.getenv("DAGSTER_AUTH_RUN_TAG_USER_KEY", "dagster/user")
 
         # OAuth settings (Maintained)
         self.OAUTH_CLIENT_ID = os.getenv("OAUTH_CLIENT_ID")

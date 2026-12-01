@@ -621,3 +621,213 @@ class TestWriteOperations:
 
     def test_change_role_returns_false(self):
         assert make_backend().change_role("x", Role.ADMIN) is False
+
+
+# ---------------------------------------------------------------------------
+# Explicit group DNs, nested groups, require-group, canonical username
+# ---------------------------------------------------------------------------
+
+AD_ADMINS = "CN=FG_Dagster_Admins,OU=Function Groups,OU=Prod Retail,OU=Retail,DC=gray,DC=net"
+AD_EDITORS = "CN=FG_Dagster_Editors,OU=Function Groups,OU=Prod Retail,OU=Retail,DC=gray,DC=net"
+AD_LAUNCHERS = "CN=FG_Dagster_Launchers,OU=Function Groups,OU=Prod Retail,OU=Retail,DC=gray,DC=net"
+AD_VIEWERS = "CN=FG_Dagster_Users,OU=Function Groups,OU=Prod Retail,OU=Retail,DC=gray,DC=net"
+USER_DN = "CN=Jane Doe,OU=Users,DC=gray,DC=net"
+
+AD_CONFIG = {
+    "DAGSTER_AUTH_LDAP_GROUP_ADMIN": AD_ADMINS,
+    "DAGSTER_AUTH_LDAP_GROUP_EDITOR": AD_EDITORS,
+    "DAGSTER_AUTH_LDAP_GROUP_LAUNCHER": AD_LAUNCHERS,
+    "DAGSTER_AUTH_LDAP_GROUP_VIEWER": AD_VIEWERS,
+}
+
+
+class TestExplicitGroups:
+    def test_parsed_per_role(self):
+        backend = make_backend(AD_CONFIG)
+        assert backend.explicit_groups[Role.ADMIN] == [AD_ADMINS]
+        assert backend.explicit_groups[Role.VIEWER] == [AD_VIEWERS]
+
+    def test_multiple_dns_separated_by_semicolon(self):
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=f"{AD_ADMINS}; CN=Other,DC=gray,DC=net")
+        assert backend.explicit_groups[Role.ADMIN] == [AD_ADMINS, "CN=Other,DC=gray,DC=net"]
+
+    def test_member_of_match(self):
+        backend = make_backend(AD_CONFIG)
+        assert backend._determine_role(USER_DN, {"memberOf": [AD_LAUNCHERS]}) == Role.LAUNCHER
+
+    def test_highest_role_wins(self):
+        backend = make_backend(AD_CONFIG)
+        attrs = {"memberOf": [AD_VIEWERS, AD_EDITORS]}
+        assert backend._determine_role(USER_DN, attrs) == Role.EDITOR
+
+    def test_match_is_case_insensitive(self):
+        backend = make_backend(AD_CONFIG)
+        assert backend._determine_role(USER_DN, {"memberOf": [AD_ADMINS.upper()]}) == Role.ADMIN
+
+    def test_explicit_wins_over_pattern_for_that_role(self):
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com",
+            DAGSTER_AUTH_LDAP_GROUP_ADMIN=AD_ADMINS,
+        )
+        # the pattern group for ADMIN no longer applies...
+        attrs = {"memberOf": ["cn=admins,ou=groups,dc=example,dc=com"]}
+        assert backend._determine_role(USER_DN, attrs) == Role.VIEWER
+        # ...but other roles still use the pattern
+        attrs = {"memberOf": ["cn=editors,ou=groups,dc=example,dc=com"]}
+        assert backend._determine_role(USER_DN, attrs) == Role.EDITOR
+
+
+class TestRequireGroup:
+    def test_requires_a_group_mapping(self):
+        with pytest.raises(ValueError, match="REQUIRE_GROUP"):
+            make_backend(DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+
+    def test_no_match_returns_none(self):
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        assert backend._determine_role(USER_DN, {"memberOf": ["CN=Other,DC=gray,DC=net"]}) is None
+
+    def test_match_still_works(self):
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        assert backend._determine_role(USER_DN, {"memberOf": [AD_VIEWERS]}) == Role.VIEWER
+
+    def test_default_still_viewer_when_not_required(self):
+        backend = make_backend(AD_CONFIG)
+        assert backend._determine_role(USER_DN, {"memberOf": []}) == Role.VIEWER
+
+    def test_role_attribute_counts_as_a_match(self):
+        backend = make_backend(
+            AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true", DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE="title"
+        )
+        assert backend._determine_role(USER_DN, {"title": ["EDITOR"]}) == Role.EDITOR
+
+    def test_authenticate_refuses_user_outside_groups(self, fake_ldap3):
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": USER_DN, "attributes": {"memberOf": []}}], [])
+        conn.bind.return_value = (True, {}, None, None)
+        assert backend.authenticate("jdoe", "pw") is None
+
+    def test_authenticate_accepts_user_in_group(self, fake_ldap3):
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (
+            True,
+            [],
+            [{"dn": USER_DN, "attributes": {"memberOf": [AD_EDITORS]}}],
+            [],
+        )
+        conn.bind.return_value = (True, {}, None, None)
+        user = backend.authenticate("jdoe", "pw")
+        assert user is not None and user.role == Role.EDITOR
+
+    def test_get_user_none_outside_groups(self, fake_ldap3):
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": USER_DN, "attributes": {"memberOf": []}}], [])
+        assert backend.get_user("jdoe") is None
+
+
+class TestNestedGroups:
+    def _backend(self, **extra):
+        return make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_NESTED_GROUPS="true", **extra)
+
+    def test_uses_matching_rule_in_chain_per_group(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])  # member of nothing
+        backend._determine_role(USER_DN, {})
+        searched = [c.kwargs for c in conn.search.call_args_list]
+        assert [s["search_base"] for s in searched] == [AD_ADMINS, AD_EDITORS, AD_LAUNCHERS, AD_VIEWERS]
+        assert all("1.2.840.113556.1.4.1941" in s["search_filter"] for s in searched)
+        assert all(USER_DN in s["search_filter"] for s in searched)
+        assert all(s["search_scope"] == "BASE" for s in searched)
+
+    def test_highest_matching_role_wins_and_stops(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        hit = (True, {}, [{"dn": AD_EDITORS, "type": "searchResEntry"}], [])
+        miss = (True, {}, [], [])
+        conn.search.side_effect = [miss, hit]
+        assert backend._determine_role(USER_DN, {}) == Role.EDITOR
+        assert conn.search.call_count == 2  # LAUNCHER/VIEWER not queried
+
+    def test_nested_member_of_viewer_group(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        miss = (True, {}, [], [])
+        hit = (True, {}, [{"dn": AD_VIEWERS, "type": "searchResEntry"}], [])
+        conn.search.side_effect = [miss, miss, miss, hit]
+        assert backend._determine_role(USER_DN, {}) == Role.VIEWER
+
+    def test_ignores_member_of_attribute(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        # direct memberOf says ADMIN, but nested mode asks the directory instead
+        role = backend._determine_role(USER_DN, {"memberOf": [AD_ADMINS]})
+        assert role == Role.VIEWER
+
+    def test_filter_value_is_escaped(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        sys.modules["ldap3.utils.conv"].escape_filter_chars = lambda s: s.replace("(", "\\28")
+        backend._determine_role("CN=Jane (Admin),DC=gray,DC=net", {})
+        assert "\\28" in conn.search.call_args_list[0].kwargs["search_filter"]
+
+    def test_missing_group_is_skipped(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        missing = (False, {"description": "noSuchObject"}, [], [])
+        hit = (True, {}, [{"dn": AD_VIEWERS, "type": "searchResEntry"}], [])
+        conn.search.side_effect = [missing, missing, missing, hit]
+        assert backend._determine_role(USER_DN, {}) == Role.VIEWER
+
+    def test_directory_error_propagates_instead_of_changing_role(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (False, {"description": "busy"}, [], [])
+        with pytest.raises(RuntimeError):
+            backend._determine_role(USER_DN, {})
+
+    def test_authenticate_fails_closed_on_directory_error(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.bind.return_value = (True, {}, None, None)
+        conn.search.side_effect = [
+            (True, [], [{"dn": USER_DN}], []),  # find user
+            (True, [], [{"dn": USER_DN, "attributes": {}}], []),  # attributes
+            (False, {"description": "busy"}, [], []),  # nested group check
+        ]
+        assert backend.authenticate("jdoe", "pw") is None
+
+    def test_connection_is_closed(self, fake_ldap3):
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        backend._determine_role(USER_DN, {})
+        conn.unbind.assert_called()
+
+
+class TestCanonicalUsername:
+    def test_default_uses_typed_username(self, fake_ldap3):
+        backend = make_backend()
+        user = backend._build_auth_user("JDoe", Role.VIEWER, {"sAMAccountName": ["jdoe"]})
+        assert user.username == "JDoe"
+
+    def test_attribute_overrides_typed_username(self, fake_ldap3):
+        backend = make_backend(DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE="sAMAccountName")
+        user = backend._build_auth_user("JDoe", Role.VIEWER, {"sAMAccountName": ["jdoe"]})
+        assert user.username == "jdoe"
+
+    def test_attribute_missing_falls_back(self, fake_ldap3):
+        backend = make_backend(DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE="sAMAccountName")
+        user = backend._build_auth_user("JDoe", Role.VIEWER, {})
+        assert user.username == "JDoe"
+
+    def test_attribute_is_requested(self, fake_ldap3):
+        backend = make_backend(DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE="sAMAccountName")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": "x", "attributes": {}}], [])
+        backend._get_user_attributes(USER_DN)
+        assert "sAMAccountName" in conn.search.call_args.kwargs["attributes"]

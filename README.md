@@ -186,6 +186,36 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 
 ---
 
+## 🏢 Active Directory roles
+
+With `DAGSTER_AUTH_BACKEND=ldap`, map AD groups to roles with one DN per role (several DNs can be separated by `;`):
+
+```bash
+DAGSTER_AUTH_LDAP_USER_FILTER='(&(objectClass=person)(sAMAccountName={username}))'
+DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE=sAMAccountName   # canonical username in sessions/audit/run tags
+DAGSTER_AUTH_LDAP_GROUP_ADMIN='CN=FG_Dagster_Admins,OU=Function Groups,DC=corp,DC=example'
+DAGSTER_AUTH_LDAP_GROUP_EDITOR='CN=FG_Dagster_Editors,OU=Function Groups,DC=corp,DC=example'
+DAGSTER_AUTH_LDAP_GROUP_LAUNCHER='CN=FG_Dagster_Launchers,OU=Function Groups,DC=corp,DC=example'
+DAGSTER_AUTH_LDAP_GROUP_VIEWER='CN=FG_Dagster_Users,OU=Function Groups,DC=corp,DC=example'
+DAGSTER_AUTH_LDAP_NESTED_GROUPS=true   # also match members of nested groups (Active Directory only)
+DAGSTER_AUTH_LDAP_REQUIRE_GROUP=true   # users in none of the groups cannot log in (default: VIEWER)
+```
+
+The highest matching role wins. `DAGSTER_AUTH_LDAP_GROUP_PATTERN` still works and is used for any role without an explicit group. `NESTED_GROUPS` uses the `LDAP_MATCHING_RULE_IN_CHAIN` (`1.2.840.113556.1.4.1941`) filter, so it needs a directory that supports it (Active Directory); the bind account must be able to read the mapped groups.
+
+## 🏷️ Run attribution
+
+Runs and backfills launched through the UI/GraphQL API are tagged with the logged-in user, e.g. `dagster/user=jdoe`. This covers `launchRun`, `launchPipelineExecution`, `launchMultipleRuns`, re-execution and `launchPartitionBackfill`. A client-supplied tag with the same key is replaced, so users cannot impersonate each other. If a launch request cannot be tagged safely it is rejected.
+
+| Variable | Default | |
+|----------|---------|--|
+| `DAGSTER_AUTH_RUN_TAGS_ENABLED` | `true` | Turn attribution off |
+| `DAGSTER_AUTH_RUN_TAG_USER_KEY` | `dagster/user` | Tag key |
+
+Runs started by schedules and sensors are not attributed to a user. Re-executing a backfill (`reexecutePartitionBackfill`) keeps the tags of the original backfill.
+
+---
+
 ## 📦 Backends
 
 | Backend | Implementation | Status | Use Case |
