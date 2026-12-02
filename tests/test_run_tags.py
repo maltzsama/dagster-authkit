@@ -1,0 +1,419 @@
+"""
+Unit tests for dagster_authkit/core/run_tags.py and its middleware integration.
+
+Covers:
+- Every run/backfill creating mutation, with arguments inline and via variables
+- Mixed forms ({executionMetadata: $meta}), defaults, aliases, fragments, batches
+- Existing tags are preserved; a client-supplied reserved tag is replaced (anti-spoofing)
+- Idempotency, unsupported shapes (fail closed), mutations that must not be touched
+- Middleware: body rewrite, content-length, disabled flag, fail-closed 400
+"""
+
+import json
+from unittest.mock import patch
+
+import pytest
+
+from dagster_authkit.auth.backends.base import AuthUser, Role
+from dagster_authkit.core.middleware import DagsterAuthMiddleware
+from dagster_authkit.core.run_tags import (
+    RunTagInjectionError,
+    inject_user_run_tag,
+    needs_run_tags,
+)
+from dagster_authkit.utils.config import config
+
+KEY = "dagster/user"
+
+
+def run(query, variables=None, user="jdoe", **extra):
+    item = {"query": query}
+    if variables is not None:
+        item["variables"] = variables
+    item.update(extra)
+    changed = inject_user_run_tag(item, user, KEY)
+    return changed, item
+
+
+def tags_of(item, *path):
+    node = item["variables"]
+    for step in path:
+        node = node[step]
+    return node
+
+
+# ---------------------------------------------------------------------------
+# launchRun / launchPipelineExecution
+# ---------------------------------------------------------------------------
+
+
+class TestLaunchRun:
+    def test_variables_without_metadata(self):
+        changed, item = run(
+            "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+            {"p": {"selector": {"jobName": "j"}}},
+        )
+        assert changed
+        assert tags_of(item, "p", "executionMetadata", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_variables_keep_existing_tags(self):
+        _, item = run(
+            "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+            {"p": {"executionMetadata": {"tags": [{"key": "team", "value": "bi"}]}}},
+        )
+        assert tags_of(item, "p", "executionMetadata", "tags") == [
+            {"key": "team", "value": "bi"},
+            {"key": KEY, "value": "jdoe"},
+        ]
+
+    def test_spoofed_tag_is_replaced(self):
+        _, item = run(
+            "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+            {"p": {"executionMetadata": {"tags": [{"key": KEY, "value": "ceo"}]}}},
+        )
+        assert tags_of(item, "p", "executionMetadata", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_launch_pipeline_execution(self):
+        _, item = run(
+            "mutation($p: ExecutionParams!) { launchPipelineExecution(executionParams: $p) { __typename } }",
+            {"p": {}},
+        )
+        assert tags_of(item, "p", "executionMetadata", "tags")[-1]["value"] == "jdoe"
+
+    def test_inline_arguments(self):
+        changed, item = run(
+            'mutation { launchRun(executionParams: {selector: {jobName: "j"}, '
+            'executionMetadata: {tags: [{key: "a", value: "b"}]}}) { __typename } }'
+        )
+        assert changed
+        assert '{key: "a", value: "b"}' in item["query"]
+        assert f'{{key: "{KEY}", value: "jdoe"}}' in item["query"]
+
+    def test_inline_without_metadata(self):
+        _, item = run('mutation { launchRun(executionParams: {selector: {jobName: "j"}}) { __typename } }')
+        assert "executionMetadata: {tags: [{key:" in item["query"]
+
+    def test_inline_spoof_is_removed(self):
+        _, item = run(
+            'mutation { launchRun(executionParams: {executionMetadata: '
+            f'{{tags: [{{key: "{KEY}", value: "ceo"}}]}}}}) {{ __typename }} }}'
+        )
+        assert '"ceo"' not in item["query"]
+        assert '"jdoe"' in item["query"]
+
+    def test_mixed_inline_params_with_tags_variable(self):
+        _, item = run(
+            "mutation($t: [ExecutionTag!]) { launchRun(executionParams: "
+            '{selector: {jobName: "j"}, executionMetadata: {tags: $t}}) { __typename } }',
+            {"t": [{"key": "a", "value": "b"}, {"key": KEY, "value": "ceo"}]},
+        )
+        assert item["variables"]["t"] == [{"key": "a", "value": "b"}, {"key": KEY, "value": "jdoe"}]
+
+    def test_mixed_inline_params_with_metadata_variable(self):
+        _, item = run(
+            "mutation($m: ExecutionMetadata) { launchRun(executionParams: {executionMetadata: $m}) "
+            "{ __typename } }",
+            {"m": {"rootRunId": "r"}},
+        )
+        assert item["variables"]["m"] == {"rootRunId": "r", "tags": [{"key": KEY, "value": "jdoe"}]}
+
+    def test_tag_key_from_variable_is_checked(self):
+        _, item = run(
+            "mutation($k: String!) { launchRun(executionParams: {executionMetadata: "
+            '{tags: [{key: $k, value: "ceo"}]}}) { __typename } }',
+            {"k": KEY},
+        )
+        assert '"ceo"' not in item["query"]
+
+    def test_unresolvable_tag_key_fails_closed(self):
+        with pytest.raises(RunTagInjectionError):
+            run(
+                "mutation($k: String!) { launchRun(executionParams: {executionMetadata: "
+                '{tags: [{key: $k, value: "x"}]}}) { __typename } }',
+                {},
+            )
+
+    def test_variable_default_is_preserved(self):
+        _, item = run(
+            "mutation($t: [ExecutionTag!] = [{key: \"d\", value: \"1\"}]) "
+            "{ launchRun(executionParams: {executionMetadata: {tags: $t}}) { __typename } }"
+        )
+        assert item["variables"]["t"] == [
+            {"key": "d", "value": "1"},
+            {"key": KEY, "value": "jdoe"},
+        ]
+
+    def test_alias_is_still_detected(self):
+        changed, item = run(
+            "mutation($p: ExecutionParams!) { go: launchRun(executionParams: $p) { __typename } }",
+            {"p": {}},
+        )
+        assert changed
+        assert tags_of(item, "p", "executionMetadata", "tags")
+
+    def test_fragment_is_followed(self):
+        changed, item = run(
+            "mutation($p: ExecutionParams!) { ...F } "
+            "fragment F on Mutation { launchRun(executionParams: $p) { __typename } }",
+            {"p": {}},
+        )
+        assert changed
+        assert tags_of(item, "p", "executionMetadata", "tags")
+
+    def test_idempotent(self):
+        query = "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }"
+        _, item = run(query, {"p": {}})
+        inject_user_run_tag(item, "jdoe", KEY)
+        assert tags_of(item, "p", "executionMetadata", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_same_variable_used_twice_is_tagged_once(self):
+        _, item = run(
+            "mutation($p: ExecutionParams!) { a: launchRun(executionParams: $p) { __typename } "
+            "b: launchRun(executionParams: $p) { __typename } }",
+            {"p": {}},
+        )
+        assert len(tags_of(item, "p", "executionMetadata", "tags")) == 1
+
+    def test_operation_name_and_other_keys_preserved(self):
+        _, item = run(
+            "mutation Go($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+            {"p": {}},
+            operationName="Go",
+        )
+        assert item["operationName"] == "Go"
+        assert item["query"].startswith("mutation Go(")
+
+    def test_null_execution_params_untouched(self):
+        changed, _ = run(
+            "mutation($p: ExecutionParams) { launchRun(executionParams: $p) { __typename } }",
+            {"p": None},
+        )
+        assert not changed
+
+
+# ---------------------------------------------------------------------------
+# Re-execution, multiple runs, backfills
+# ---------------------------------------------------------------------------
+
+
+class TestOtherMutations:
+    def test_reexecution_params_extra_tags(self):
+        _, item = run(
+            "mutation($r: ReexecutionParams) { launchRunReexecution(reexecutionParams: $r) { __typename } }",
+            {"r": {"parentRunId": "x", "strategy": "ALL_STEPS"}},
+        )
+        assert tags_of(item, "r", "extraTags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_reexecution_execution_params(self):
+        _, item = run(
+            "mutation($p: ExecutionParams) { launchPipelineReexecution(executionParams: $p) { __typename } }",
+            {"p": {}},
+        )
+        assert tags_of(item, "p", "executionMetadata", "tags")[-1]["value"] == "jdoe"
+
+    def test_reexecution_overrides_parent_user(self):
+        _, item = run(
+            "mutation($r: ReexecutionParams) { launchRunReexecution(reexecutionParams: $r) { __typename } }",
+            {"r": {"extraTags": [{"key": KEY, "value": "someone-else"}]}},
+        )
+        assert tags_of(item, "r", "extraTags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_launch_multiple_runs_variables(self):
+        _, item = run(
+            "mutation($l: [ExecutionParams!]!) { launchMultipleRuns(executionParamsList: $l) { __typename } }",
+            {"l": [{}, {"executionMetadata": {"tags": [{"key": "a", "value": "b"}]}}]},
+        )
+        for entry in item["variables"]["l"]:
+            assert entry["executionMetadata"]["tags"][-1] == {"key": KEY, "value": "jdoe"}
+        assert item["variables"]["l"][1]["executionMetadata"]["tags"][0] == {"key": "a", "value": "b"}
+
+    def test_launch_multiple_runs_inline(self):
+        _, item = run(
+            'mutation { launchMultipleRuns(executionParamsList: [{selector: {jobName: "a"}}, '
+            '{selector: {jobName: "b"}}]) { __typename } }'
+        )
+        assert item["query"].count(f'value: "jdoe"') == 2
+
+    def test_backfill_tags(self):
+        _, item = run(
+            "mutation($b: LaunchBackfillParams!) { launchPartitionBackfill(backfillParams: $b) { __typename } }",
+            {"b": {"allPartitions": True, "tags": [{"key": KEY, "value": "ceo"}]}},
+        )
+        assert tags_of(item, "b", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_backfill_without_tags(self):
+        _, item = run(
+            "mutation($b: LaunchBackfillParams!) { launchPartitionBackfill(backfillParams: $b) { __typename } }",
+            {"b": {"allPartitions": True}},
+        )
+        assert tags_of(item, "b", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            'mutation { terminateRun(runId: "x") { __typename } }',
+            'mutation { startSchedule(scheduleSelector: {}) { __typename } }',
+            "query { runsOrError { __typename } }",
+        ],
+    )
+    def test_other_operations_untouched(self, query):
+        changed, item = run(query)
+        assert not changed
+        assert item["query"] == query
+
+    def test_custom_key(self):
+        item = {
+            "query": "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+            "variables": {"p": {}},
+        }
+        inject_user_run_tag(item, "jdoe", "my/user")
+        assert item["variables"]["p"]["executionMetadata"]["tags"] == [{"key": "my/user", "value": "jdoe"}]
+
+
+# ---------------------------------------------------------------------------
+# Fail closed
+# ---------------------------------------------------------------------------
+
+
+class TestFailClosed:
+    def test_non_object_variables(self):
+        with pytest.raises(RunTagInjectionError):
+            run("mutation { launchRun(executionParams: {}) { __typename } }", ["x"])
+
+    def test_params_variable_not_an_object(self):
+        with pytest.raises(RunTagInjectionError):
+            run(
+                "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+                {"p": "nope"},
+            )
+
+    def test_tags_not_a_list(self):
+        with pytest.raises(RunTagInjectionError):
+            run(
+                "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+                {"p": {"executionMetadata": {"tags": "nope"}}},
+            )
+
+    def test_unknown_fragment(self):
+        with pytest.raises(RunTagInjectionError):
+            run("mutation { ...Missing }")
+
+    def test_missing_query(self):
+        with pytest.raises(RunTagInjectionError):
+            inject_user_run_tag({"variables": {}}, "jdoe", KEY)
+
+
+def test_needs_run_tags():
+    assert needs_run_tags({"launchRun"})
+    assert needs_run_tags({"terminateRun", "launchPartitionBackfill"})
+    assert not needs_run_tags({"terminateRun"})
+    assert not needs_run_tags(set())
+
+
+# ---------------------------------------------------------------------------
+# Middleware integration
+# ---------------------------------------------------------------------------
+
+LAUNCH = "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }"
+
+
+async def _post(body_obj, role=Role.LAUNCHER, **cfg):
+    seen = {}
+
+    async def app(scope, receive, send):
+        message = await receive()
+        seen["body"] = json.loads(message["body"])
+        seen["headers"] = dict(scope["headers"])
+        seen["user"] = scope["state"].user
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    raw = json.dumps(body_obj).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/graphql",
+        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(raw)).encode())],
+        "query_string": b"",
+        "server": ("localhost", 3000),
+        "client": ("127.0.0.1", 1234),
+    }
+    user = AuthUser(username="jdoe", role=role, email="j@x.com")
+    with patch.object(config, "AUTH_BACKEND", "dummy"):
+        mw = DagsterAuthMiddleware(app)
+    with patch.object(mw, "_get_authenticated_user", return_value=user):
+        for key, value in cfg.items():
+            setattr(config, key, value)
+        await mw._handle_http(scope, receive, send)
+    return seen, sent
+
+
+class TestMiddleware:
+    @pytest.mark.asyncio
+    async def test_launch_is_tagged(self):
+        seen, _ = await _post({"query": LAUNCH, "variables": {"p": {}}})
+        assert seen["body"]["variables"]["p"]["executionMetadata"]["tags"] == [
+            {"key": "dagster/user", "value": "jdoe"}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_content_length_matches_rewritten_body(self):
+        seen, _ = await _post({"query": LAUNCH, "variables": {"p": {}}})
+        assert int(seen["headers"][b"content-length"]) == len(json.dumps(seen["body"]).encode())
+
+    @pytest.mark.asyncio
+    async def test_batch_each_item_tagged(self):
+        seen, _ = await _post(
+            [
+                {"query": LAUNCH, "variables": {"p": {}}},
+                {"query": "query { runsOrError { __typename } }"},
+            ]
+        )
+        assert seen["body"][0]["variables"]["p"]["executionMetadata"]["tags"][0]["value"] == "jdoe"
+        assert "variables" not in seen["body"][1]
+
+    @pytest.mark.asyncio
+    async def test_queries_pass_through_unchanged(self):
+        original = {"query": "query { runsOrError { __typename } }"}
+        seen, _ = await _post(original)
+        assert seen["body"] == original
+
+    @pytest.mark.asyncio
+    async def test_disabled_flag(self):
+        original = {"query": LAUNCH, "variables": {"p": {}}}
+        try:
+            seen, _ = await _post(original, RUN_TAGS_ENABLED=False)
+        finally:
+            config.RUN_TAGS_ENABLED = True
+        assert seen["body"] == original
+
+    @pytest.mark.asyncio
+    async def test_custom_key(self):
+        try:
+            seen, _ = await _post(
+                {"query": LAUNCH, "variables": {"p": {}}}, RUN_TAG_USER_KEY="x/launched_by"
+            )
+        finally:
+            config.RUN_TAG_USER_KEY = "dagster/user"
+        assert seen["body"]["variables"]["p"]["executionMetadata"]["tags"] == [
+            {"key": "x/launched_by", "value": "jdoe"}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_unsafe_shape_is_rejected_not_forwarded(self):
+        seen, sent = await _post({"query": LAUNCH, "variables": {"p": "bad"}})
+        assert "body" not in seen
+        assert sent[0]["status"] == 400
+
+    @pytest.mark.asyncio
+    async def test_viewer_is_still_denied_before_tagging(self):
+        seen, sent = await _post({"query": LAUNCH, "variables": {"p": {}}}, role=Role.VIEWER)
+        assert "body" not in seen
+        assert any(b"Access Denied" in m.get("body", b"") for m in sent)

@@ -25,6 +25,10 @@ class AuthConfig:
             ``DAGSTER_AUTH_COOKIE_SECURE``         Default: ``true``
             ``DAGSTER_AUTH_COOKIE_SAMESITE``       Default: ``lax``
 
+        **Run attribution:**
+            ``DAGSTER_AUTH_RUN_TAGS_ENABLED``      Default: ``true``
+            ``DAGSTER_AUTH_RUN_TAG_USER_KEY``      Default: ``dagster/user``
+
         **Backend selection:**
             ``DAGSTER_AUTH_BACKEND``               Default: ``sql``
                                                    One of: dummy, ldap, oauth, sqlite, sql, proxy
@@ -145,6 +149,10 @@ class AuthConfig:
         self.DAGSTER_AUTH_LDAP_CA_CERT = os.getenv("DAGSTER_AUTH_LDAP_CA_CERT")
         self.DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE")
         self.DAGSTER_AUTH_LDAP_GROUP_PATTERN = os.getenv("DAGSTER_AUTH_LDAP_GROUP_PATTERN")
+
+        # Run attribution (tags runs and backfills with the launching user)
+        self.RUN_TAGS_ENABLED = os.getenv("DAGSTER_AUTH_RUN_TAGS_ENABLED", "true").lower() == "true"
+        self.RUN_TAG_USER_KEY = os.getenv("DAGSTER_AUTH_RUN_TAG_USER_KEY", "dagster/user")
 
         # OAuth settings (Maintained)
         self.OAUTH_CLIENT_ID = os.getenv("OAUTH_CLIENT_ID")

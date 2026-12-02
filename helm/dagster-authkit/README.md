@@ -53,6 +53,18 @@ installs need:
 | `persistence.enabled` | `true` | PVC for `/data`. An `emptyDir` when disabled. |
 | `ingress.enabled` | `false` | Expose the webserver through an Ingress. |
 
+### Run attribution
+
+Runs and backfills launched through the UI are tagged with the logged-in user
+(`dagster/user=<username>`). It is enabled by default:
+
+```yaml
+authkit:
+  runTags:
+    enabled: true
+    userKey: dagster/user
+```
+
 ### Secrets
 
 The chart-managed Secret holds `secretKey`, `adminPassword`, `databaseUrl`,

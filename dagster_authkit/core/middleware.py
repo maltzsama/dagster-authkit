@@ -32,6 +32,7 @@ from dagster_authkit.auth.security import SecurityHardening
 from dagster_authkit.auth.session import sessions
 from dagster_authkit.core.graphql_analyzer import _SENTINEL_UNPARSEABLE, GraphQLMutationAnalyzer
 from dagster_authkit.core.registry import get_backend
+from dagster_authkit.core.run_tags import RunTagInjectionError, inject_user_run_tag, needs_run_tags
 from dagster_authkit.utils.audit import log_access_control, log_login_attempt
 from dagster_authkit.utils.config import config
 from dagster_authkit.utils.templates import render_403_page
@@ -217,6 +218,7 @@ class DagsterAuthMiddleware:
 
         # --- RBAC: GraphQL HTTP mutations ---
         downstream_receive = receive
+        new_content_length: Optional[int] = None
 
         if path == "/graphql" and method == "POST":
             body = await request.body()
@@ -235,6 +237,7 @@ class DagsterAuthMiddleware:
                 await response(scope, receive, send)
                 return
 
+            body_modified = False
             for g_item in queries:
                 query_str = g_item.get("query", "")
                 operation_name = g_item.get("operationName") or None
@@ -275,6 +278,26 @@ class DagsterAuthMiddleware:
                     if required_role:
                         track_rbac_decision(True, user.role.name)
 
+                # Run attribution: stamp the user on runs/backfills they launch.
+                if config.RUN_TAGS_ENABLED and needs_run_tags(mutation_names):
+                    try:
+                        if inject_user_run_tag(g_item, user.username, config.RUN_TAG_USER_KEY):
+                            body_modified = True
+                    except RunTagInjectionError as e:
+                        # Fail closed: never let an unattributed run through.
+                        logger.warning(f"Rejected launch from {user.username}: {e}")
+                        response = Response(
+                            content='{"errors":[{"message":"Unable to attribute run to user"}]}',
+                            status_code=400,
+                            media_type="application/json",
+                        )
+                        await response(scope, receive, send)
+                        return
+
+            if body_modified:
+                body = json.dumps(graphql_data).encode("utf-8")
+                new_content_length = len(body)
+
             # Rebuild receive with consumed body so downstream can read it
             async def _receive():
                 return {"type": "http.request", "body": body, "more_body": False}
@@ -300,6 +323,10 @@ class DagsterAuthMiddleware:
         # access via request.state.user works correctly in Starlette 1.3.1+,
         # where request.state returns scope["state"] directly.
         scope = dict(scope)
+        if new_content_length is not None:
+            scope["headers"] = [
+                (k, v) for k, v in scope.get("headers", []) if k.lower() != b"content-length"
+            ] + [(b"content-length", str(new_content_length).encode("ascii"))]
         existing_state = scope.get("state")
         if not isinstance(existing_state, State):
             new_state = State()

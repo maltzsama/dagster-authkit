@@ -186,6 +186,42 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 
 ---
 
+## 🏷️ Run attribution
+
+Runs and backfills launched through the UI or the GraphQL API are tagged with the logged-in user, e.g. `dagster/user=jdoe`, so you can see who launched a run in its tags and filter runs by tag.
+
+| Variable | Default | |
+|----------|---------|--|
+| `DAGSTER_AUTH_RUN_TAGS_ENABLED` | `true` | Set to `false` to turn attribution off |
+| `DAGSTER_AUTH_RUN_TAG_USER_KEY` | `dagster/user` | Tag key |
+
+This works with every backend, not only LDAP.
+
+**How it works.** The middleware already parses every `POST /graphql` body for RBAC. For the mutations that create runs, it adds the tag to the request before Dagster sees it. It uses only the public GraphQL schema, so nothing inside Dagster is patched. These mutations are covered:
+
+| Mutation | Where the tag goes |
+|----------|-------------------|
+| `launchRun`, `launchPipelineExecution` | `executionParams.executionMetadata.tags` |
+| `launchMultipleRuns` | each entry of `executionParamsList` |
+| `launchRunReexecution`, `launchPipelineReexecution` | `executionParams…tags` or `reexecutionParams.extraTags` |
+| `launchPartitionBackfill` | `backfillParams.tags` |
+
+Arguments given inline in the query, through `variables`, or mixed, are all handled, as are fragments, aliases and variable defaults.
+
+**Security properties**
+- A tag with the same key sent by the client is removed first, so users cannot attribute a run to somebody else.
+- If a launch request cannot be tagged safely (unexpected shape), it is rejected with `400` instead of letting an unattributed run through.
+- RBAC is checked before tagging, so a user without launch permission is refused as before.
+- Dagster does not accept mutations over its WebSocket endpoint, so the HTTP path is the only one to cover.
+
+**Limitations**
+- Runs started by schedules and sensors have no user, so they are not tagged.
+- Re-executing a backfill (`reexecutePartitionBackfill`) keeps the tags of the original backfill.
+- On re-execution the new user replaces the parent run's `dagster/user` tag because Dagster applies `extraTags` last. This was verified on Dagster 1.13; it relies on that ordering.
+- The tag key uses the `dagster/` prefix, which Dagster uses for its own tags. Choose another key with `DAGSTER_AUTH_RUN_TAG_USER_KEY` if you want to stay out of that namespace.
+
+---
+
 ## 📦 Backends
 
 | Backend | Implementation | Status | Use Case |
