@@ -49,6 +49,9 @@ class AuthConfig:
             ``DAGSTER_AUTH_LDAP_CA_CERT``, ``DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE``,
             ``DAGSTER_AUTH_LDAP_GROUP_PATTERN``,
             ``DAGSTER_AUTH_LDAP_TIMEOUT``          Default: ``10`` (seconds)
+            ``DAGSTER_AUTH_LDAP_TLS_VALID_NAMES``  Optional. Extra hostnames accepted in the server
+                                                   certificate (comma separated).
+            ``DAGSTER_AUTH_LDAP_NO_TLS_V1_3``      Default: ``false``. Disable TLS 1.3.
 
         **Proxy auth (when backend=proxy):**
             ``DAGSTER_AUTH_PROXY_USER_HEADER``     Default: ``Remote-User``
@@ -143,6 +146,10 @@ class AuthConfig:
             str(os.getenv("DAGSTER_AUTH_LDAP_USE_TLS", "false")).lower() == "true"
         )
         self.DAGSTER_AUTH_LDAP_CA_CERT = os.getenv("DAGSTER_AUTH_LDAP_CA_CERT")
+        self.DAGSTER_AUTH_LDAP_TLS_VALID_NAMES = os.getenv("DAGSTER_AUTH_LDAP_TLS_VALID_NAMES")
+        self.DAGSTER_AUTH_LDAP_NO_TLS_V1_3 = (
+            str(os.getenv("DAGSTER_AUTH_LDAP_NO_TLS_V1_3", "false")).lower() == "true"
+        )
         self.DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE")
         self.DAGSTER_AUTH_LDAP_GROUP_PATTERN = os.getenv("DAGSTER_AUTH_LDAP_GROUP_PATTERN")
 

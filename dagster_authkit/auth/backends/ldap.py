@@ -59,6 +59,16 @@ class LDAPAuthBackend(AuthBackend):
         # TLS settings - string cast to prevent bool-proxy issues
         self.use_tls = str(config.get("DAGSTER_AUTH_LDAP_USE_TLS", "false")).lower() == "true"
         self.ca_cert = config.get("DAGSTER_AUTH_LDAP_CA_CERT")
+        # Disable TLS 1.3. Some LDAP front ends / DC security agents drop the large TLS 1.3
+        # ClientHello sent by recent OpenSSL versions; TLS 1.2 avoids that.
+        self.no_tls_v1_3 = str(config.get("DAGSTER_AUTH_LDAP_NO_TLS_V1_3", "false")).lower() == "true"
+        # Extra hostnames accepted in the server certificate (comma separated). Needed when
+        # connecting through a TCP proxy / k8s service whose name isn't in the DC certificate.
+        self.tls_valid_names = [
+            n.strip()
+            for n in str(config.get("DAGSTER_AUTH_LDAP_TLS_VALID_NAMES") or "").split(",")
+            if n.strip()
+        ]
 
         # Role mapping strategy
         self.role_attribute = config.get("DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE")
@@ -86,14 +96,17 @@ class LDAPAuthBackend(AuthBackend):
             from ldap3 import Server, Tls
 
             tls_config = None
+            ssl_options = [ssl.OP_NO_TLSv1_3] if self.no_tls_v1_3 else []
             if self.use_tls:
                 if self.ca_cert:
                     tls_config = Tls(
                         validate=ssl.CERT_REQUIRED,
                         ca_certs_file=self.ca_cert,
+                        valid_names=self.tls_valid_names or None,
+                        ssl_options=ssl_options,
                     )
                 else:
-                    tls_config = Tls(validate=ssl.CERT_NONE)
+                    tls_config = Tls(validate=ssl.CERT_NONE, ssl_options=ssl_options)
                     logger.warning(
                         "LDAP TLS enabled without CA cert — connection is vulnerable to MITM. "
                         "Set DAGSTER_AUTH_LDAP_CA_CERT in production."
