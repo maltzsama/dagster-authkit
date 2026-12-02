@@ -49,6 +49,15 @@ class AuthConfig:
             ``DAGSTER_AUTH_LDAP_CA_CERT``, ``DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE``,
             ``DAGSTER_AUTH_LDAP_GROUP_PATTERN``,
             ``DAGSTER_AUTH_LDAP_TIMEOUT``          Default: ``10`` (seconds)
+            ``DAGSTER_AUTH_LDAP_GROUP_ADMIN`` / ``_EDITOR`` / ``_LAUNCHER`` / ``_VIEWER``
+                                                   Explicit group DN(s) per role, separated by
+                                                   ``;``. Take precedence over ``GROUP_PATTERN``.
+            ``DAGSTER_AUTH_LDAP_NESTED_GROUPS``    Default: ``false``. Resolve nested group
+                                                   membership (Active Directory).
+            ``DAGSTER_AUTH_LDAP_REQUIRE_GROUP``    Default: ``false``. Refuse login when the user
+                                                   is in none of the mapped groups.
+            ``DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE`` Optional. Attribute used as the canonical
+                                                   username (e.g. ``sAMAccountName``).
 
         **Proxy auth (when backend=proxy):**
             ``DAGSTER_AUTH_PROXY_USER_HEADER``     Default: ``Remote-User``
@@ -145,6 +154,17 @@ class AuthConfig:
         self.DAGSTER_AUTH_LDAP_CA_CERT = os.getenv("DAGSTER_AUTH_LDAP_CA_CERT")
         self.DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE")
         self.DAGSTER_AUTH_LDAP_GROUP_PATTERN = os.getenv("DAGSTER_AUTH_LDAP_GROUP_PATTERN")
+        self.DAGSTER_AUTH_LDAP_GROUP_ADMIN = os.getenv("DAGSTER_AUTH_LDAP_GROUP_ADMIN")
+        self.DAGSTER_AUTH_LDAP_GROUP_EDITOR = os.getenv("DAGSTER_AUTH_LDAP_GROUP_EDITOR")
+        self.DAGSTER_AUTH_LDAP_GROUP_LAUNCHER = os.getenv("DAGSTER_AUTH_LDAP_GROUP_LAUNCHER")
+        self.DAGSTER_AUTH_LDAP_GROUP_VIEWER = os.getenv("DAGSTER_AUTH_LDAP_GROUP_VIEWER")
+        self.DAGSTER_AUTH_LDAP_NESTED_GROUPS = (
+            os.getenv("DAGSTER_AUTH_LDAP_NESTED_GROUPS", "false").lower() == "true"
+        )
+        self.DAGSTER_AUTH_LDAP_REQUIRE_GROUP = (
+            os.getenv("DAGSTER_AUTH_LDAP_REQUIRE_GROUP", "false").lower() == "true"
+        )
+        self.DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE")
 
         # OAuth settings (Maintained)
         self.OAUTH_CLIENT_ID = os.getenv("OAUTH_CLIENT_ID")

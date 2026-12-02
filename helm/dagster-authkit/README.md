@@ -53,6 +53,23 @@ installs need:
 | `persistence.enabled` | `true` | PVC for `/data`. An `emptyDir` when disabled. |
 | `ingress.enabled` | `false` | Expose the webserver through an Ingress. |
 
+### LDAP / Active Directory roles
+
+Map groups to roles with explicit group DNs (see the main README for details):
+
+```yaml
+authkit:
+  backend: ldap
+  ldap:
+    userFilter: "(&(objectClass=person)(sAMAccountName={username}))"
+    usernameAttribute: sAMAccountName
+    groups:
+      admin: "CN=dagster-admins,OU=Groups,DC=example,DC=com"
+      viewer: "CN=dagster-users,OU=Groups,DC=example,DC=com"
+    nestedGroups: true    # Active Directory only
+    requireGroup: true    # users in no mapped group cannot log in
+```
+
 ### Secrets
 
 The chart-managed Secret holds `secretKey`, `adminPassword`, `databaseUrl`,

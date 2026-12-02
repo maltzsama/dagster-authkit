@@ -150,6 +150,15 @@ authkit:
     caCert: ""
     roleAttribute: ""
     groupPattern: ""
+    # Explicit group DN(s) per role, separated by ";". Wins over groupPattern for that role.
+    groups:
+      admin: ""
+      editor: ""
+      launcher: ""
+      viewer: ""
+    nestedGroups: false     # match nested group members (Active Directory only)
+    requireGroup: false     # refuse users in none of the mapped groups (default: VIEWER)
+    usernameAttribute: ""   # e.g. sAMAccountName
     timeout: 10
 
 # --- Dagster ---

@@ -186,6 +186,37 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 
 ---
 
+## 🏢 LDAP / Active Directory roles
+
+With `DAGSTER_AUTH_BACKEND=ldap`, users authenticate with a bind as themselves and get a role from their group membership. There are two ways to map groups to roles.
+
+**Pattern** (existing): `DAGSTER_AUTH_LDAP_GROUP_PATTERN='cn=dagster-{role},ou=groups,dc=example,dc=com'` expects one group per role named `admins`, `editors`, `launchers`, `viewers`.
+
+**Explicit group DNs** (for directories where the group names and OUs don't follow a pattern, e.g. Active Directory):
+
+```bash
+DAGSTER_AUTH_LDAP_USER_FILTER='(&(objectClass=person)(sAMAccountName={username}))'
+DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE=sAMAccountName   # canonical username in sessions, audit log, run tags
+DAGSTER_AUTH_LDAP_GROUP_ADMIN='CN=dagster-admins,OU=Groups,DC=corp,DC=example'
+DAGSTER_AUTH_LDAP_GROUP_VIEWER='CN=dagster-users,OU=Groups,DC=corp,DC=example'
+# DAGSTER_AUTH_LDAP_GROUP_EDITOR / DAGSTER_AUTH_LDAP_GROUP_LAUNCHER work the same way
+DAGSTER_AUTH_LDAP_NESTED_GROUPS=true   # members of nested groups count too (Active Directory)
+DAGSTER_AUTH_LDAP_REQUIRE_GROUP=true   # users in none of the groups are refused instead of becoming VIEWER
+```
+
+You only need to set the roles you use. The example above gives `dagster-admins` full access and `dagster-users` read-only access.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_LDAP_GROUP_ADMIN` / `_EDITOR` / `_LAUNCHER` / `_VIEWER` | – | Group DN(s) that grant the role. Several DNs are separated by `;` (DNs contain commas). Wins over `GROUP_PATTERN` for that role. |
+| `DAGSTER_AUTH_LDAP_NESTED_GROUPS` | `false` | Also match members of nested groups, using the `LDAP_MATCHING_RULE_IN_CHAIN` filter (`1.2.840.113556.1.4.1941`). **Active Directory only.** One search per mapped group per login. The bind account must be able to read the mapped groups. |
+| `DAGSTER_AUTH_LDAP_REQUIRE_GROUP` | `false` | When `true` a user in none of the mapped groups cannot log in (default: they get `VIEWER`). Needs at least one group or pattern. A role from `ROLE_ATTRIBUTE` also counts as a match. |
+| `DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE` | – | Attribute to use as the username instead of what was typed on the login form, e.g. `sAMAccountName`. Keeps sessions, audit logs and run tags consistent however the user typed their name. |
+
+Group DNs are compared case-insensitively and ignoring whitespace around `,` and `=`. The highest matching role wins (`ADMIN` > `EDITOR` > `LAUNCHER` > `VIEWER`). A mapped group that does not exist in the directory is logged and skipped, so a typo in a DN denies access rather than granting it.
+
+---
+
 ## 📦 Backends
 
 | Backend | Implementation | Status | Use Case |
