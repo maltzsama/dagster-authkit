@@ -9,10 +9,13 @@ Covers:
 - Middleware: body rewrite, content-length, disabled flag, fail-closed 400
 """
 
+import copy
 import json
 from unittest.mock import patch
 
 import pytest
+from graphql import OperationDefinitionNode, parse, validate
+from graphql.execution.values import get_variable_values
 
 from dagster_authkit.auth.backends.base import AuthUser, Role
 from dagster_authkit.core.middleware import DagsterAuthMiddleware
@@ -40,6 +43,143 @@ def tags_of(item, *path):
     for step in path:
         node = node[step]
     return node
+
+
+# ---------------------------------------------------------------------------
+# The rewritten requests must still be valid against Dagster's real GraphQL schema
+# ---------------------------------------------------------------------------
+
+SELECTOR = '{jobName: "j", repositoryName: "r", repositoryLocationName: "l"}'
+JOB_SELECTOR = {"jobName": "j", "repositoryName": "r", "repositoryLocationName": "l"}
+
+SCHEMA_CASES = {
+    "launchRun variables": (
+        "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+        {"p": {"selector": JOB_SELECTOR}},
+    ),
+    "launchRun variables with existing tags": (
+        "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }",
+        {
+            "p": {
+                "selector": JOB_SELECTOR,
+                "executionMetadata": {"tags": [{"key": "a", "value": "b"}], "rootRunId": "r1"},
+            }
+        },
+    ),
+    "launchRun inline": (
+        f"mutation {{ launchRun(executionParams: {{selector: {SELECTOR}}}) {{ __typename }} }}",
+        None,
+    ),
+    "launchRun inline with tags": (
+        "mutation { launchRun(executionParams: {selector: " + SELECTOR + ", "
+        'executionMetadata: {tags: [{key: "a", value: "b"}]}}) { __typename } }',
+        None,
+    ),
+    "launchRun mixed inline and variable tags": (
+        "mutation($t: [ExecutionTag!]) { launchRun(executionParams: {selector: "
+        + SELECTOR
+        + ", executionMetadata: {tags: $t}}) { __typename } }",
+        {"t": [{"key": "a", "value": "b"}]},
+    ),
+    "launchRun metadata variable": (
+        "mutation($m: ExecutionMetadata) { launchRun(executionParams: {selector: "
+        + SELECTOR
+        + ", executionMetadata: $m}) { __typename } }",
+        {"m": {"rootRunId": "r1"}},
+    ),
+    "launchRun variable default": (
+        "mutation($p: ExecutionParams! = {selector: " + SELECTOR + "}) "
+        "{ launchRun(executionParams: $p) { __typename } }",
+        None,
+    ),
+    "launchPipelineExecution": (
+        "mutation($p: ExecutionParams!) { launchPipelineExecution(executionParams: $p) "
+        "{ __typename } }",
+        {"p": {"selector": JOB_SELECTOR}},
+    ),
+    "launchMultipleRuns": (
+        "mutation($l: [ExecutionParams!]!) { launchMultipleRuns(executionParamsList: $l) "
+        "{ __typename } }",
+        {"l": [{"selector": JOB_SELECTOR}, {"selector": JOB_SELECTOR}]},
+    ),
+    "launchRunReexecution reexecutionParams": (
+        "mutation($r: ReexecutionParams) { launchRunReexecution(reexecutionParams: $r) "
+        "{ __typename } }",
+        {"r": {"parentRunId": "p1", "strategy": "ALL_STEPS"}},
+    ),
+    "launchRunReexecution executionParams": (
+        "mutation($p: ExecutionParams) { launchRunReexecution(executionParams: $p) "
+        "{ __typename } }",
+        {"p": {"selector": JOB_SELECTOR}},
+    ),
+    "launchPipelineReexecution": (
+        "mutation($r: ReexecutionParams) { launchPipelineReexecution(reexecutionParams: $r) "
+        "{ __typename } }",
+        {"r": {"parentRunId": "p1", "strategy": "FROM_FAILURE", "extraTags": []}},
+    ),
+    "launchPartitionBackfill": (
+        "mutation($b: LaunchBackfillParams!) { launchPartitionBackfill(backfillParams: $b) "
+        "{ __typename } }",
+        {"b": {"partitionNames": ["2024-01-01"]}},
+    ),
+    "launchPartitionBackfill existing tags": (
+        "mutation($b: LaunchBackfillParams!) { launchPartitionBackfill(backfillParams: $b) "
+        "{ __typename } }",
+        {"b": {"allPartitions": True, "tags": [{"key": "a", "value": "b"}]}},
+    ),
+    "aliased and via fragment": (
+        "mutation($p: ExecutionParams!) { ...M } "
+        "fragment M on Mutation { go: launchRun(executionParams: $p) { __typename } }",
+        {"p": {"selector": JOB_SELECTOR}},
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def dagster_schema():
+    schema_module = pytest.importorskip("dagster_graphql.schema")
+    return schema_module.create_schema().graphql_schema
+
+
+def schema_errors(schema, item):
+    """Validation errors of the query plus variable-coercion errors, as strings."""
+    errors = [str(e) for e in validate(schema, parse(item["query"]))]
+    operation = next(
+        d for d in parse(item["query"]).definitions if isinstance(d, OperationDefinitionNode)
+    )
+    coerced = get_variable_values(
+        schema, list(operation.variable_definitions or ()), item.get("variables") or {}
+    )
+    if isinstance(coerced, list):
+        errors.extend(str(e) for e in coerced)
+    return errors
+
+
+@pytest.mark.parametrize("name", list(SCHEMA_CASES))
+def test_rewritten_request_is_valid_for_dagster_schema(dagster_schema, name):
+    query, variables = SCHEMA_CASES[name]
+    original = {"query": query}
+    if variables is not None:
+        original["variables"] = copy.deepcopy(variables)
+
+    # Guard: the case itself is a valid Dagster request, so a failure below is ours.
+    assert schema_errors(dagster_schema, original) == []
+
+    item = copy.deepcopy(original)
+    assert inject_user_run_tag(item, "jdoe", KEY)
+    assert schema_errors(dagster_schema, item) == []
+    assert KEY in json.dumps(item), "tag not present in the rewritten request"
+
+
+def test_schema_has_the_mutations_and_arguments_we_rewrite(dagster_schema):
+    """Fails when a Dagster upgrade renames a mutation or argument that RUN_TAG_TARGETS relies on."""
+    from dagster_authkit.core.run_tags import RUN_TAG_TARGETS
+
+    mutations = dagster_schema.mutation_type.fields
+    for mutation, targets in RUN_TAG_TARGETS.items():
+        assert mutation in mutations, f"Dagster no longer has mutation {mutation}"
+        for arg_name, _, _ in targets:
+            assert arg_name in mutations[mutation].args, f"{mutation} lost argument {arg_name}"
 
 
 # ---------------------------------------------------------------------------
