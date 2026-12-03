@@ -452,17 +452,26 @@ class LDAPAuthBackend(AuthBackend):
             attributes=["cn"],
             size_limit=1,
         )
-        if not status:
-            # noSuchObject just means the group isn't there; anything else is a real error.
-            if isinstance(result, dict) and result.get("description") == "noSuchObject":
+
+        def _found_member() -> bool:
+            return any(
+                e.get("dn")
+                for e in (response or [])
+                if e.get("type", "searchResEntry") == "searchResEntry"
+            )
+
+        if isinstance(result, dict):
+            description = result.get("description")
+            if description == "noSuchObject":
                 logger.warning(f"LDAP: Mapped group not found: {group_dn}")
                 return False
+            # ldap3 SAFE_SYNC returns status=False when the search succeeds but has no entries.
+            if description == "success" or result.get("result") == 0:
+                return _found_member()
+
+        if not status:
             raise RuntimeError(f"LDAP nested group search failed for {group_dn}: {result}")
-        return any(
-            e.get("dn")
-            for e in (response or [])
-            if e.get("type", "searchResEntry") == "searchResEntry"
-        )
+        return _found_member()
 
     def _get_domain_base_dn(self) -> str:
         """Extract domain base DN from user base DN (remove OU)."""

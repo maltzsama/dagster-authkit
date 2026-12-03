@@ -788,6 +788,41 @@ class TestNestedGroups:
         conn.search.side_effect = [missing, missing, missing, hit]
         assert backend._determine_role(USER_DN, {}) == Role.VIEWER
 
+    def test_ldap3_empty_success_search_is_not_a_member(self, fake_ldap3):
+        """ldap3 SAFE_SYNC: status=False with result success when zero entries are returned."""
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        empty_success = (
+            False,
+            {
+                "result": 0,
+                "description": "success",
+                "dn": "",
+                "message": "",
+                "referrals": None,
+                "type": "searchResDone",
+            },
+            [],
+            [],
+        )
+        conn.search.return_value = empty_success
+        assert backend._is_nested_member(conn, AD_ADMINS, USER_DN) is False
+
+    def test_empty_success_nested_lookup_defaults_to_viewer(self, fake_ldap3):
+        backend = make_backend(
+            {"DAGSTER_AUTH_LDAP_GROUP_ADMIN": AD_ADMINS},
+            DAGSTER_AUTH_LDAP_NESTED_GROUPS="true",
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="false",
+        )
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (
+            False,
+            {"result": 0, "description": "success", "type": "searchResDone"},
+            [],
+            [],
+        )
+        assert backend._determine_role(USER_DN, {}) == Role.VIEWER
+
     def test_directory_error_propagates_instead_of_changing_role(self, fake_ldap3):
         backend = self._backend()
         conn = fake_ldap3["connection"]
