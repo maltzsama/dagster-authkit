@@ -351,7 +351,27 @@ class LDAPAuthBackend(AuthBackend):
     @staticmethod
     def _norm_dn(dn: str) -> str:
         """Comparable form of a DN: case-insensitive, no space around ``,`` and ``=``."""
-        return re.sub(r"\s*([,=])\s*", r"\1", str(dn).strip().lower())
+        s = str(dn).strip().lower()
+        out: List[str] = []
+        protected = 0  # out[:protected] must not be trimmed (escaped chars)
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "\\" and i + 1 < len(s):
+                out.append(s[i : i + 2])
+                protected = len(out)
+                i += 2
+            elif ch in ",=":
+                while len(out) > protected and out[-1].isspace():
+                    out.pop()
+                out.append(ch)
+                i += 1
+                while i < len(s) and s[i].isspace():
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out)
 
     def _groups_for(self, role: Role) -> List[str]:
         """Group DNs that grant ``role``: explicit config first, else the pattern."""
@@ -540,6 +560,7 @@ class LDAPAuthBackend(AuthBackend):
 
     def list_users(self) -> List[AuthUser]:
         """Iterate through raw response to list users."""
+        conn = None
         try:
             from ldap3 import SAFE_SYNC, Connection
 
@@ -551,10 +572,14 @@ class LDAPAuthBackend(AuthBackend):
                 auto_bind=True,
             )
 
+            attributes = ["cn", "displayName", "mail", "memberOf"]
+            if self.username_attribute and self.username_attribute not in attributes:
+                attributes.append(self.username_attribute)
+
             status, _, response, _ = conn.search(
                 search_base=self.base_dn,
                 search_filter=self.user_filter.replace("{username}", "*"),
-                attributes=["cn", "displayName", "mail", "memberOf"],
+                attributes=attributes,
             )
 
             users = []
@@ -562,24 +587,22 @@ class LDAPAuthBackend(AuthBackend):
                 for entry in response:
                     raw_attrs = entry.get("attributes", {})
                     username = self._first_value(raw_attrs, "cn", "unknown")
-                    role = self._determine_role(entry["dn"], raw_attrs)
+                    role = self._determine_role(entry["dn"], raw_attrs, conn)
                     if role is None:
                         continue
 
-                    users.append(
-                        AuthUser(
-                            username=username,
-                            role=role,
-                            email=self._first_value(raw_attrs, "mail"),
-                            full_name=self._first_value(raw_attrs, "displayName", username),
-                        )
-                    )
+                    users.append(self._build_auth_user(username, role, raw_attrs))
 
-            conn.unbind()
             return users
         except Exception as e:
             logger.exception(f"LDAP: Error listing users: {e}")
             return []
+        finally:
+            if conn is not None:
+                try:
+                    conn.unbind()
+                except Exception:
+                    pass
 
     # ========================================
     # Write Operations (Unsupported - Fail Loud)

@@ -213,7 +213,7 @@ You only need to set the roles you use. The example above gives `dagster-admins`
 | `DAGSTER_AUTH_LDAP_REQUIRE_GROUP` | `false` | When `true` a user in none of the mapped groups cannot log in (default: they get `VIEWER`). Needs at least one group or pattern. A role from `ROLE_ATTRIBUTE` also counts as a match. |
 | `DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE` | – | Attribute to use as the username instead of what was typed on the login form, e.g. `sAMAccountName`. Keeps sessions, audit logs and run tags consistent however the user typed their name. |
 
-Group DNs are compared case-insensitively and ignoring whitespace around `,` and `=`. The highest matching role wins (`ADMIN` > `EDITOR` > `LAUNCHER` > `VIEWER`). A mapped group that does not exist in the directory is logged and skipped, so a typo in a DN denies access rather than granting it.
+Group DNs are compared case-insensitively and ignoring whitespace around `,` and `=`. The highest matching role wins (`ADMIN` > `EDITOR` > `LAUNCHER` > `VIEWER`). A mapped group that does not exist in the directory is logged and skipped, so a typo in a DN never grants a role. The user is refused only when `REQUIRE_GROUP=true` and no other group or role-attribute match exists; otherwise they get the default `VIEWER` role.
 
 ---
 
