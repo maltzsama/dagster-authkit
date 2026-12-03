@@ -573,8 +573,9 @@ class LDAPAuthBackend(AuthBackend):
             )
 
             attributes = ["cn", "displayName", "mail", "memberOf"]
-            if self.username_attribute and self.username_attribute not in attributes:
-                attributes.append(self.username_attribute)
+            for extra in (self.username_attribute, self.role_attribute):
+                if extra and extra not in attributes:
+                    attributes.append(extra)
 
             status, _, response, _ = conn.search(
                 search_base=self.base_dn,
