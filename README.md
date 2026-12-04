@@ -192,8 +192,8 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 |----------|---------|-------------|
 | `DAGSTER_AUTH_LDAP_USE_TLS` | `false` | Use LDAPS. |
 | `DAGSTER_AUTH_LDAP_CA_CERT` | – | CA bundle used to verify the server certificate. Without it the certificate is **not** verified (a warning is logged). |
-| `DAGSTER_AUTH_LDAP_TLS_VALID_NAMES` | – | Comma-separated hostnames to accept in the server certificate *in addition to* the host in `LDAP_SERVER`. Use this when connecting through a TCP proxy or a Kubernetes service name that the directory's certificate does not contain. Only applies when `CA_CERT` is set. |
-| `DAGSTER_AUTH_LDAP_NO_TLS_V1_3` | `false` | Set to `true` to disable TLS 1.3 (TLS 1.2 is used). Some LDAP front ends and domain-controller security agents drop the large TLS 1.3 ClientHello that recent OpenSSL versions send, which shows up as `SSL: UNEXPECTED_EOF_WHILE_READING`. |
+| `DAGSTER_AUTH_LDAP_TLS_VALID_NAMES` | – | Comma-separated *exact* certificate identities (hostnames) to accept in the server certificate, in addition to the host in `LDAP_SERVER`. Use this when connecting through a TCP proxy or a Kubernetes service name that the directory's certificate does not contain. These are expected hostnames, not a way to disable hostname verification — `*` is rejected, since ldap3 treats it as a wildcard that bypasses verification entirely. Only applies when `CA_CERT` is set. |
+| `DAGSTER_AUTH_LDAP_NO_TLS_V1_3` | `false` | Opt-in compatibility workaround for confirmed TLS 1.3 handshake failures: set to `true` to disable TLS 1.3 specifically. Only enable it if you've confirmed the handshake fails with TLS 1.3 and succeeds once it's disabled — `SSL: UNEXPECTED_EOF_WHILE_READING` is one possible symptom but is not specific to TLS 1.3. The remaining allowed protocol policy still comes from the underlying SSL context/runtime, not from this flag. |
 
 ---
 

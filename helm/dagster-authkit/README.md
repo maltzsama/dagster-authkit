@@ -60,8 +60,8 @@ authkit:
   ldap:
     useTLS: true
     caCert: /etc/ssl/certs/ca-certificates.crt   # must exist in the image
-    tlsValidNames: ""   # extra certificate hostnames, e.g. when going through a proxy
-    noTLSv13: false     # disable TLS 1.3 (use TLS 1.2)
+    tlsValidNames: ""   # extra expected certificate hostnames, e.g. when going through a proxy ("*" is rejected)
+    noTLSv13: false     # opt-in workaround to disable TLS 1.3 after a confirmed handshake failure
 ```
 
 ### Secrets
