@@ -132,6 +132,28 @@ SCHEMA_CASES = {
         "fragment M on Mutation { go: launchRun(executionParams: $p) { __typename } }",
         {"p": {"selector": JOB_SELECTOR}},
     ),
+    "launchMultipleRuns singleton inline": (
+        "mutation { launchMultipleRuns(executionParamsList: {selector: " + SELECTOR + "}) "
+        "{ __typename } }",
+        None,
+    ),
+    "launchMultipleRuns singleton variable": (
+        "mutation($l: [ExecutionParams!]!) { launchMultipleRuns(executionParamsList: $l) "
+        "{ __typename } }",
+        {"l": {"selector": JOB_SELECTOR}},
+    ),
+    "launchRun spoofed tag variable, sole use": (
+        "mutation($spoof: ExecutionTag!) { launchRun(executionParams: {selector: "
+        + SELECTOR
+        + ", executionMetadata: {tags: [$spoof]}}) { __typename } }",
+        {"spoof": {"key": KEY, "value": "ceo"}},
+    ),
+    "launchRun omitted metadata variable": (
+        "mutation($m: ExecutionMetadata) { launchRun(executionParams: {selector: "
+        + SELECTOR
+        + ", executionMetadata: $m}) { __typename } }",
+        None,
+    ),
 }
 
 
@@ -257,6 +279,57 @@ class TestLaunchRun:
         )
         assert item["variables"]["m"] == {"rootRunId": "r", "tags": [{"key": KEY, "value": "jdoe"}]}
 
+    def test_mixed_inline_params_with_omitted_metadata_variable(self):
+        """executionMetadata: $m where $m is never supplied: must still be tagged by
+        materializing an empty metadata object, not silently skipped."""
+        changed, item = run(
+            "mutation($m: ExecutionMetadata) { launchRun(executionParams: "
+            '{selector: {jobName: "j"}, executionMetadata: $m}) { __typename } }',
+            {},
+        )
+        assert changed
+        assert '{tags: [{key: "' + KEY + '", value: "jdoe"}]}' in item["query"]
+        # $m was never resolvable, so its reference is gone and the declaration is dropped.
+        assert "$m" not in item["query"]
+
+    def test_mixed_inline_params_with_null_metadata_variable(self):
+        changed, item = run(
+            "mutation($m: ExecutionMetadata) { launchRun(executionParams: "
+            '{selector: {jobName: "j"}, executionMetadata: $m}) { __typename } }',
+            {"m": None},
+        )
+        assert changed
+        assert '{tags: [{key: "' + KEY + '", value: "jdoe"}]}' in item["query"]
+
+    def test_spoofed_tag_variable_drops_orphaned_definition(self):
+        """A tag supplied only via its own variable (e.g. tags: [$spoof]) is replaced
+        entirely; $spoof's declaration must be dropped too, or the rewritten operation
+        is rejected as having an unused variable."""
+        changed, item = run(
+            "mutation($spoof: ExecutionTag!) { launchRun(executionParams: "
+            "{executionMetadata: {tags: [$spoof]}}) { __typename } }",
+            {"spoof": {"key": KEY, "value": "ceo"}},
+        )
+        assert changed
+        assert "$spoof" not in item["query"]
+        assert f'{{key: "{KEY}", value: "jdoe"}}' in item["query"]
+
+    def test_spoofed_tag_variable_keeps_definition_if_still_used_elsewhere(self):
+        """If the same variable is also referenced somewhere else in the operation, its
+        declaration must survive even though its use as a spoofed tag was removed."""
+        changed, item = run(
+            "mutation($spoof: ExecutionTag) { "
+            "launchRun(executionParams: {executionMetadata: {tags: [$spoof]}}) { __typename } "
+            "other(arg: $spoof) }",
+            {"spoof": {"key": KEY, "value": "ceo"}},
+        )
+        assert changed
+        # The spoofed use is gone from the tags list...
+        assert "tags: [$spoof]" not in item["query"]
+        # ...but the declaration remains because "other"'s argument still references it.
+        assert "$spoof: ExecutionTag" in item["query"]
+        assert "other(arg: $spoof)" in item["query"]
+
     def test_tag_key_from_variable_is_checked(self):
         _, item = run(
             "mutation($k: String!) { launchRun(executionParams: {executionMetadata: "
@@ -374,6 +447,30 @@ class TestOtherMutations:
         )
         assert item["query"].count('value: "jdoe"') == 2
 
+    def test_launch_multiple_runs_singleton_inline(self):
+        """GraphQL coerces a lone object into a one-item list for a List-typed arg; a
+        single inline ExecutionParams object (no brackets) must still be tagged."""
+        changed, item = run(
+            'mutation { launchMultipleRuns(executionParamsList: {selector: {jobName: "a"}}) '
+            "{ __typename } }"
+        )
+        assert changed
+        assert item["query"].count('value: "jdoe"') == 1
+        assert "executionParamsList: [{" in item["query"]
+
+    def test_launch_multiple_runs_singleton_variable(self):
+        _, item = run(
+            "mutation($l: [ExecutionParams!]) { launchMultipleRuns(executionParamsList: $l) "
+            "{ __typename } }",
+            {"l": {"selector": {"jobName": "a"}}},
+        )
+        assert item["variables"]["l"] == [
+            {
+                "selector": {"jobName": "a"},
+                "executionMetadata": {"tags": [{"key": KEY, "value": "jdoe"}]},
+            }
+        ]
+
     def test_backfill_tags(self):
         _, item = run(
             "mutation($b: LaunchBackfillParams!) { launchPartitionBackfill(backfillParams: $b) { __typename } }",
@@ -408,6 +505,66 @@ class TestOtherMutations:
         }
         inject_user_run_tag(item, "jdoe", "my/user")
         assert item["variables"]["p"]["executionMetadata"]["tags"] == [{"key": "my/user", "value": "jdoe"}]
+
+
+# ---------------------------------------------------------------------------
+# operationName-scoped rewriting: a request's variables are shared by every
+# operation in the document, so only the operation that will actually execute
+# may be rewritten.
+# ---------------------------------------------------------------------------
+
+MULTI_OP_QUERY = (
+    "mutation A($p: ExecutionParams) { launchRun(executionParams: $p) { __typename } } "
+    "mutation B($p: ExecutionParams) { launchRun(executionParams: $p) { __typename } }"
+)
+
+
+class TestOperationNameSelection:
+    def test_named_operation_is_rewritten(self):
+        item = {"query": MULTI_OP_QUERY, "variables": {"p": {}}, "operationName": "A"}
+        changed = inject_user_run_tag(item, "jdoe", KEY, operation_name="A")
+        assert changed
+        assert tags_of(item, "p", "executionMetadata", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_other_operations_defaults_are_not_disturbed(self):
+        """Operation B is never executed; its own default for $p must stay exactly as
+        written, so it can't accidentally gain or lose a tag by being touched."""
+        query = (
+            'mutation A($p: ExecutionParams = {selector: {jobName: "a"}}) '
+            "{ launchRun(executionParams: $p) { __typename } } "
+            'mutation B($p: ExecutionParams = {selector: {jobName: "b"}}) '
+            "{ launchRun(executionParams: $p) { __typename } }"
+        )
+        item = {"query": query, "operationName": "A"}
+        changed = inject_user_run_tag(item, "jdoe", KEY, operation_name="A")
+        assert changed
+        assert 'jobName: "b"' in item["query"]  # B's own default, untouched
+        assert "$p" in item["query"]  # arg stays a variable reference; A's AST is untouched
+        # The tag was attributed through A's default (jobName "a"), not B's ("b").
+        assert item["variables"]["p"] == {
+            "selector": {"jobName": "a"},
+            "executionMetadata": {"tags": [{"key": KEY, "value": "jdoe"}]},
+        }
+
+    def test_ambiguous_without_operation_name_is_left_untouched(self):
+        item = {"query": MULTI_OP_QUERY, "variables": {"p": {}}}
+        changed = inject_user_run_tag(item, "jdoe", KEY)
+        assert not changed
+        assert item["query"] == MULTI_OP_QUERY
+
+    def test_sole_mutation_is_rewritten_without_operation_name(self):
+        query = "mutation($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }"
+        item = {"query": query, "variables": {"p": {}}}
+        changed = inject_user_run_tag(item, "jdoe", KEY)
+        assert changed
+        assert tags_of(item, "p", "executionMetadata", "tags") == [{"key": KEY, "value": "jdoe"}]
+
+    def test_unknown_operation_name_is_left_untouched(self):
+        query = "mutation A($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename } }"
+        item = {"query": query, "variables": {"p": {}}, "operationName": "DoesNotExist"}
+        changed = inject_user_run_tag(item, "jdoe", KEY, operation_name="DoesNotExist")
+        assert not changed
+        assert item["query"] == query
 
 
 # ---------------------------------------------------------------------------

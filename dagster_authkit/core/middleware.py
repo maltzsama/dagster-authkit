@@ -281,7 +281,12 @@ class DagsterAuthMiddleware:
                 # Run attribution: stamp the user on runs/backfills they launch.
                 if config.RUN_TAGS_ENABLED and needs_run_tags(mutation_names):
                     try:
-                        if inject_user_run_tag(g_item, user.username, config.RUN_TAG_USER_KEY):
+                        if inject_user_run_tag(
+                            g_item,
+                            user.username,
+                            config.RUN_TAG_USER_KEY,
+                            operation_name=operation_name,
+                        ):
                             body_modified = True
                     except RunTagInjectionError as e:
                         # Fail closed: never let an unattributed run through.

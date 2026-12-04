@@ -43,9 +43,11 @@ from graphql import (
     StringValueNode,
     ValueNode,
     VariableNode,
+    Visitor,
     parse,
     print_ast,
     value_from_ast_untyped,
+    visit,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,13 +85,22 @@ def needs_run_tags(mutation_names: Set[str]) -> bool:
 
 
 def inject_user_run_tag(
-    item: Dict[str, Any], username: str, tag_key: str = DEFAULT_USER_TAG_KEY
+    item: Dict[str, Any],
+    username: str,
+    tag_key: str = DEFAULT_USER_TAG_KEY,
+    operation_name: Optional[str] = None,
 ) -> bool:
     """
     Add ``{tag_key: username}`` to every run-creating mutation in one GraphQL request item.
 
     ``item`` is one decoded request object (``query``, ``variables``, ``operationName``).
     It is modified in place.
+
+    Only the operation that will actually execute is rewritten: the one named by
+    ``operation_name``, or — when that's absent, per GraphQL-over-HTTP — the document's
+    sole mutation. A document with other, unexecuted operations is left untouched, so
+    their own variable defaults can't leak into the executed one through the variables
+    object they share.
 
     Returns:
         True if the request was changed.
@@ -116,14 +127,23 @@ def inject_user_run_tag(
         d.name.value: d for d in document.definitions if isinstance(d, FragmentDefinitionNode)
     }
 
-    touched = False
-    # Every mutation operation is rewritten (not only the named one): variables are shared and
-    # the rewrite is idempotent, so this is simpler and cannot miss the executed operation.
-    for op in document.definitions:
-        if not isinstance(op, OperationDefinitionNode) or op.operation.value != "mutation":
-            continue
+    mutation_ops = [
+        d
+        for d in document.definitions
+        if isinstance(d, OperationDefinitionNode) and d.operation.value == "mutation"
+    ]
+    if operation_name is not None:
+        target_ops = [op for op in mutation_ops if op.name and op.name.value == operation_name]
+    else:
+        # GraphQL-over-HTTP requires a document to have exactly one operation when
+        # operationName is omitted. Be defensive rather than guessing: only rewrite
+        # when that one operation is unambiguously the document's sole mutation.
+        target_ops = mutation_ops if len(mutation_ops) == 1 else []
 
+    touched = False
+    for op in target_ops:
         rewriter = _Rewriter(variables, op, username, tag_key)
+        op_touched = False
         for field in _top_level_fields(op.selection_set.selections, fragments, set()):
             targets = RUN_TAG_TARGETS.get(field.name.value)
             if not targets:
@@ -131,6 +151,14 @@ def inject_user_run_tag(
             for arg_name, path, is_list in targets:
                 if rewriter.apply_to_argument(field, arg_name, path, is_list):
                     touched = True
+                    op_touched = True
+
+        if op_touched:
+            # Replacing a client-supplied tag can drop the only remaining reference to a
+            # variable (e.g. tags: [$t1] where $t1's key collided with ours). GraphQL
+            # rejects operations with unused variable definitions, so an orphaned one
+            # would reject the whole request; drop it instead.
+            _drop_unused_variable_definitions(op, fragments)
 
     if touched:
         item["query"] = print_ast(document)
@@ -154,6 +182,44 @@ def _top_level_fields(selections, fragments, visited: Set[str]):
                 continue
             visited.add(name)
             yield from _top_level_fields(fragment.selection_set.selections, fragments, visited)
+
+
+def _used_variable_names(
+    node, fragments: Dict[str, FragmentDefinitionNode], visited: Optional[Set[str]] = None
+) -> Set[str]:
+    """All variable names referenced anywhere under ``node``, following fragment spreads
+    into their definitions so fragments reachable from an operation are included."""
+    if visited is None:
+        visited = set()
+    names: Set[str] = set()
+
+    class _Collector(Visitor):
+        def enter_variable(self, n, *_args):
+            names.add(n.name.value)
+
+        def enter_fragment_spread(self, n, *_args):
+            frag_name = n.name.value
+            if frag_name in visited:
+                return
+            visited.add(frag_name)
+            fragment = fragments.get(frag_name)
+            if fragment is not None:
+                names.update(_used_variable_names(fragment, fragments, visited))
+
+    visit(node, _Collector())
+    return names
+
+
+def _drop_unused_variable_definitions(
+    op: OperationDefinitionNode, fragments: Dict[str, FragmentDefinitionNode]
+) -> None:
+    """Remove variable definitions no longer referenced after a rewrite (see caller)."""
+    if not op.variable_definitions:
+        return
+    used = _used_variable_names(op.selection_set, fragments)
+    op.variable_definitions = tuple(
+        vd for vd in op.variable_definitions if vd.variable.name.value in used
+    )
 
 
 class _Rewriter:
@@ -225,6 +291,8 @@ class _Rewriter:
 
     def _py_apply(self, obj: Any, path: Tuple[str, ...], is_list: bool) -> Any:
         if is_list:
+            if isinstance(obj, dict):
+                obj = [obj]  # GraphQL list input coercion: a lone object -> a one-item list
             if not isinstance(obj, list):
                 raise RunTagInjectionError("Expected a list of execution params")
             for entry in obj:
@@ -267,11 +335,20 @@ class _Rewriter:
         if isinstance(node, VariableNode):
             current = self._get_var(node.name.value)
             if current is None:
-                return node
+                # This is a *nested* variable (e.g. executionMetadata: $meta inside an
+                # inline executionParams literal): apply_to_argument already handles an
+                # omitted/null top-level argument by giving up. Here, there's no variable
+                # value to merge our tag into, but we can still attribute the run by
+                # materializing an empty object/list literal in its place and recursing,
+                # rather than silently leaving the run untagged.
+                empty: ValueNode = ListValueNode(values=()) if is_list else ObjectValueNode(fields=())
+                return self._ast_apply(empty, path, is_list)
             self._set_var(node.name.value, self._py_apply(current, path, is_list))
             return node
 
         if is_list:
+            if isinstance(node, ObjectValueNode):
+                node = ListValueNode(values=(node,))  # GraphQL list input coercion
             if not isinstance(node, ListValueNode):
                 raise RunTagInjectionError("Expected a list of execution params")
             node.values = tuple(self._ast_apply(v, path, False) for v in node.values)
