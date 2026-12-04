@@ -10,7 +10,6 @@ Uses ldap3 (pure Python, thread-safe, cross-platform).
 """
 
 import logging
-import re
 from typing import Any, Dict, List, Optional
 
 from dagster_authkit.auth.backends.base import AuthBackend, AuthUser, Role
