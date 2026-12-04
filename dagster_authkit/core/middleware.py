@@ -329,7 +329,7 @@ class DagsterAuthMiddleware:
     def _get_user_from_proxy(self, request: Request) -> Optional[AuthUser]:
         if not self.proxy_backend:
             return None
-        headers_dict = dict(request.headers)
+        headers_dict = self._merge_duplicate_headers(request.headers.raw)
         user = self.proxy_backend.get_user_from_headers(headers_dict)
         if user:
             logger.debug(f"Proxy auth: {user.username} ({user.role.name})")
@@ -406,11 +406,32 @@ class DagsterAuthMiddleware:
             return None
 
     @staticmethod
-    def _scope_headers_to_dict(scope: Scope) -> dict[str, str]:
-        result = {}
-        for key, value in scope.get("headers", []):
-            result[key.decode("latin-1").lower()] = value.decode("latin-1")
+    def _merge_duplicate_headers(raw_headers) -> dict[str, str]:
+        """Merge repeated header lines into one comma-joined value per name.
+
+        RFC 9110 section 5.3: field lines with the same name are semantically
+        equivalent to one line with the values in order, comma-separated.
+        Collapse-to-single-value (first or last, depending on the reader)
+        silently drops values — e.g. Teleport app access sends one
+        Remote-Groups line per user group, so only the first group survives.
+        """
+        result: dict[str, str] = {}
+        for key, value in raw_headers:
+            name = key.decode("latin-1").lower()
+            header_value = value.decode("latin-1")
+            if name in result:
+                # Cookie is the RFC 9110 5.3 exception: RFC 6265 has no
+                # comma-folding form, so repeated lines keep the first value.
+                if name == "cookie":
+                    continue
+                result[name] = f"{result[name]},{header_value}"
+            else:
+                result[name] = header_value
         return result
+
+    @classmethod
+    def _scope_headers_to_dict(cls, scope: Scope) -> dict[str, str]:
+        return cls._merge_duplicate_headers(scope.get("headers", []))
 
     @staticmethod
     def _parse_cookie_header(header: str) -> dict[str, str]:
