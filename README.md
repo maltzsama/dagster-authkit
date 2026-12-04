@@ -224,7 +224,11 @@ Arguments given inline in the query, through `variables`, or mixed, are all hand
 **Limitations.** This is attribution for the launches AuthKit covers, not a complete or
 immutable audit trail — treat it as a convenience for "who launched this", not as evidence
 that would hold up under tampering.
-- Runs started by schedules and sensors have no user, so they are not tagged.
+- This only covers runs launched through AuthKit's middleware, i.e. `POST /graphql` requests
+  it authenticates and rewrites. Runs created directly via the Dagster Python API
+  (e.g. `instance.submit_run`, `job.execute_in_process`), by `dagster-daemon` schedules and
+  sensors, or through any other path that reaches Dagster without going through that
+  middleware have no AuthKit session to attribute, so they are not tagged.
 - Re-executing a backfill (`reexecutePartitionBackfill`) keeps the tags of the original backfill.
 - On re-execution the new user replaces the parent run's `authkit/user` tag because Dagster applies `extraTags` last. This was verified on Dagster 1.13; it relies on that ordering.
 - The tag is a mutable run attribute: anyone with run-edit access in Dagster can change or remove it after the fact, so don't rely on it where tamper-evidence matters.
