@@ -372,7 +372,7 @@ class TestOtherMutations:
             'mutation { launchMultipleRuns(executionParamsList: [{selector: {jobName: "a"}}, '
             '{selector: {jobName: "b"}}]) { __typename } }'
         )
-        assert item["query"].count(f'value: "jdoe"') == 2
+        assert item["query"].count('value: "jdoe"') == 2
 
     def test_backfill_tags(self):
         _, item = run(
