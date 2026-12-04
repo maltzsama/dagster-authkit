@@ -329,7 +329,7 @@ class DagsterAuthMiddleware:
     def _get_user_from_proxy(self, request: Request) -> Optional[AuthUser]:
         if not self.proxy_backend:
             return None
-        headers_dict = self._merge_duplicate_headers(request.headers.raw)
+        headers_dict = self._proxy_auth_headers(request.headers.raw)
         user = self.proxy_backend.get_user_from_headers(headers_dict)
         if user:
             logger.debug(f"Proxy auth: {user.username} ({user.role.name})")
@@ -384,7 +384,7 @@ class DagsterAuthMiddleware:
     def _get_user_from_ws_scope(self, scope: Scope) -> Optional[AuthUser]:
         if not self.proxy_backend:
             return None
-        headers = self._scope_headers_to_dict(scope)
+        headers = self._proxy_auth_headers(scope.get("headers", []))
         return self.proxy_backend.get_user_from_headers(headers)
 
     def _get_authenticated_user_from_scope(self, scope: Scope) -> Optional[AuthUser]:
@@ -404,6 +404,26 @@ class DagsterAuthMiddleware:
         except Exception as e:
             logger.error(f"User deserialization failed: {e}", exc_info=True)
             return None
+
+    def _proxy_auth_headers(self, raw_headers) -> dict:
+        """Headers dict for the proxy backend's get_user_from_headers.
+
+        Single-occurrence values merge comma-joined (RFC 9110 5.3), but the
+        groups header keeps its per-line values as a list: the backend must
+        parse each line separately, because commas are internal to LDAP DNs
+        and JSON arrays and must never be treated as line separators.
+        """
+        headers: dict = self._merge_duplicate_headers(raw_headers)
+        groups_header = (getattr(self.proxy_backend, "groups_header", "") or "").lower()
+        if groups_header:
+            lines = [
+                value.decode("latin-1")
+                for key, value in raw_headers
+                if key.decode("latin-1").lower() == groups_header
+            ]
+            if lines:
+                headers[groups_header] = lines
+        return headers
 
     @staticmethod
     def _merge_duplicate_headers(raw_headers) -> dict[str, str]:

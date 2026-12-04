@@ -1714,3 +1714,58 @@ class TestDuplicateProxyHeaders:
         merged = DagsterAuthMiddleware._scope_headers_to_dict(scope)
 
         assert merged["cookie"] == "dagster_session=token-a"
+
+    @pytest.fixture
+    def dn_middleware(self):
+        """Middleware whose backend maps full LDAP DNs (commas inside)."""
+        from dagster_authkit.auth.backends.proxy import ProxyAuthBackend
+
+        async def app(scope, receive, send):
+            pass
+
+        mw = DagsterAuthMiddleware(app)
+        mw.proxy_backend = ProxyAuthBackend(
+            {
+                "DAGSTER_AUTH_PROXY_USER_HEADER": "Remote-User",
+                "DAGSTER_AUTH_PROXY_GROUPS_HEADER": "Remote-Groups",
+                "DAGSTER_AUTH_PROXY_EMAIL_HEADER": "Remote-Email",
+                "DAGSTER_AUTH_PROXY_NAME_HEADER": "Remote-Name",
+                "DAGSTER_AUTH_PROXY_GROUP_PATTERN": "cn={role},ou=dagster,dc=phft",
+            }
+        )
+        return mw
+
+    def test_repeated_ldap_dn_lines_parsed_separately(self, dn_middleware):
+        """Each repeated line is parsed separately: a comma is INSIDE a DN.
+
+        Comma-joining the lines yields one bogus DN blob — _parse_groups_header
+        treats commas as DN-internal and falls back to "single LDAP DN", so no
+        role matches. The admin DN is not the first line.
+        """
+        request = self._proxy_request(
+            [
+                "cn=editors,ou=dagster,dc=phft",
+                "cn=admins,ou=dagster,dc=phft",
+            ]
+        )
+        user = dn_middleware._get_user_from_proxy(request)
+
+        assert user is not None
+        assert user.role == Role.ADMIN
+
+    def test_repeated_json_array_lines_parsed_separately(self, middleware):
+        """Each repeated JSON-array line is parsed separately.
+
+        Comma-joining breaks the JSON framing (["a"],["b"] is not a JSON
+        array), so the arrays must be decoded per line and combined.
+        """
+        request = self._proxy_request(
+            [
+                '["mail-users"]',
+                '["dagster-admins"]',
+            ]
+        )
+        user = middleware._get_user_from_proxy(request)
+
+        assert user is not None
+        assert user.role == Role.ADMIN
