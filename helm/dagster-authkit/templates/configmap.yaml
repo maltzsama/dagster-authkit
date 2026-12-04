@@ -72,3 +72,26 @@ data:
   {{- if .Values.authkit.ldap.groupPattern }}
   DAGSTER_AUTH_LDAP_GROUP_PATTERN: {{ .Values.authkit.ldap.groupPattern | quote }}
   {{- end }}
+  {{- with .Values.authkit.ldap.groups }}
+  {{- if .admin }}
+  DAGSTER_AUTH_LDAP_GROUP_ADMIN: {{ .admin | quote }}
+  {{- end }}
+  {{- if .editor }}
+  DAGSTER_AUTH_LDAP_GROUP_EDITOR: {{ .editor | quote }}
+  {{- end }}
+  {{- if .launcher }}
+  DAGSTER_AUTH_LDAP_GROUP_LAUNCHER: {{ .launcher | quote }}
+  {{- end }}
+  {{- if .viewer }}
+  DAGSTER_AUTH_LDAP_GROUP_VIEWER: {{ .viewer | quote }}
+  {{- end }}
+  {{- end }}
+  {{- if .Values.authkit.ldap.nestedGroups }}
+  DAGSTER_AUTH_LDAP_NESTED_GROUPS: "true"
+  {{- end }}
+  {{- if .Values.authkit.ldap.requireGroup }}
+  DAGSTER_AUTH_LDAP_REQUIRE_GROUP: "true"
+  {{- end }}
+  {{- if .Values.authkit.ldap.usernameAttribute }}
+  DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE: {{ .Values.authkit.ldap.usernameAttribute | quote }}
+  {{- end }}
