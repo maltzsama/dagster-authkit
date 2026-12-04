@@ -14,6 +14,7 @@ Covers:
 - Static/helper methods
 """
 
+import struct
 import sys
 from unittest.mock import MagicMock
 
@@ -518,6 +519,99 @@ class TestDetermineRole:
 
 
 # ---------------------------------------------------------------------------
+# Active Directory primary-group (primaryGroupID) membership
+# ---------------------------------------------------------------------------
+
+
+def _encode_sid(revision, identifier_authority, sub_authorities):
+    """Build a binary Windows SID, independent of the backend's own encoder."""
+    data = bytes([revision, len(sub_authorities)]) + identifier_authority.to_bytes(6, "big")
+    for sub in sub_authorities:
+        data += struct.pack("<I", sub)
+    return data
+
+
+# A real-world example SID (from Microsoft's documentation), used as the user's objectSid.
+USER_SID_STR = "S-1-5-21-3623811015-3361044348-30300820-1013"
+USER_SID_BYTES = _encode_sid(1, 5, [21, 3623811015, 3361044348, 30300820, 1013])
+DOMAIN_USERS_RID = "513"
+
+
+class TestSidHelpers:
+    def test_sid_bytes_to_str(self):
+        assert LDAPAuthBackend._sid_bytes_to_str(USER_SID_BYTES) == USER_SID_STR
+
+    def test_sid_str_to_bytes(self):
+        assert LDAPAuthBackend._sid_str_to_bytes(USER_SID_STR) == USER_SID_BYTES
+
+
+class TestPrimaryGroupMembership:
+    def test_primary_group_grants_role(self, fake_ldap3):
+        """REQUIRE_GROUP-style matching must recognise AD's primary group, which
+        memberOf never reports."""
+        backend = make_backend(AD_CONFIG)
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": AD_VIEWERS}], [])
+        attrs = {
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+        role = backend._determine_role(USER_DN, attrs, conn=conn)
+        assert role == Role.VIEWER
+        assert conn.search.call_args.kwargs["search_base"] == "dc=example,dc=com"
+
+    def test_require_group_recognises_primary_group(self, fake_ldap3):
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": AD_VIEWERS}], [])
+        attrs = {
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+        role = backend._determine_role(USER_DN, attrs, conn=conn)
+        assert role == Role.VIEWER
+
+    def test_missing_sid_attrs_skips_lookup(self, fake_ldap3):
+        """Non-AD directories (no objectSid/primaryGroupID) must not trigger a lookup."""
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        attrs = {"memberOf": ["CN=Unmapped,DC=example,DC=com"]}
+        role = backend._determine_role(USER_DN, attrs, conn=conn)
+        assert role is None
+        conn.search.assert_not_called()
+
+    def test_skipped_when_regular_membership_already_resolves_role(self, fake_ldap3):
+        """No extra directory round trip when memberOf alone already decides a role."""
+        backend = make_backend(AD_CONFIG)
+        conn = fake_ldap3["connection"]
+        attrs = {
+            "memberOf": [AD_EDITORS],
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+        role = backend._determine_role(USER_DN, attrs, conn=conn)
+        assert role == Role.EDITOR
+        conn.search.assert_not_called()
+
+    def test_nested_mode_primary_group_direct_match(self, fake_ldap3):
+        """In nested mode, the matching rule never reports the primary group either;
+        it must be resolved and checked separately."""
+        backend = make_backend(
+            {"DAGSTER_AUTH_LDAP_GROUP_VIEWER": AD_VIEWERS},
+            DAGSTER_AUTH_LDAP_NESTED_GROUPS="true",
+        )
+        conn = fake_ldap3["connection"]
+        not_a_nested_member = (True, {}, [], [])
+        primary_group_lookup_hit = (True, {}, [{"dn": AD_VIEWERS}], [])
+        conn.search.side_effect = [not_a_nested_member, primary_group_lookup_hit]
+        attrs = {"objectSid": USER_SID_BYTES, "primaryGroupID": DOMAIN_USERS_RID}
+        role = backend._determine_role(USER_DN, attrs)
+        assert role == Role.VIEWER
+
+
+# ---------------------------------------------------------------------------
 # _get_user_groups_manually
 # ---------------------------------------------------------------------------
 
@@ -552,6 +646,18 @@ class TestManualGroupSearch:
         conn.search.return_value = (False, [], [], [])
         backend._get_user_groups_manually("cn=jdoe,dc=com")
         conn.unbind.assert_called_once()
+
+    def test_user_dn_is_escaped_in_filter(self, fake_ldap3):
+        """A user DN containing filter-special characters must be escaped before
+        being interpolated into the reverse-search filter."""
+        backend = make_backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [], [])
+        sys.modules["ldap3.utils.conv"].escape_filter_chars = lambda s: s.replace("(", "\\28")
+        backend._get_user_groups_manually("cn=Jane (Admin),dc=example,dc=com")
+        search_filter = conn.search.call_args.kwargs["search_filter"]
+        assert "\\28" in search_filter
+        assert "cn=Jane (Admin)" not in search_filter
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +709,40 @@ class TestListUsers:
         backend.list_users()
         conn.unbind.assert_called_once()
 
+    def test_empty_member_of_uses_single_batched_search(self, fake_ldap3):
+        """When memberOf is empty (OpenLDAP), list_users must build one membership
+        index instead of firing a fresh service bind + domain search per entry."""
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        conn = fake_ldap3["connection"]
+        conn.search.side_effect = [
+            (True, [], [
+                {"dn": "cn=jdoe,dc=example,dc=com", "attributes": {"cn": ["jdoe"], "memberOf": []}},
+                {"dn": "cn=jsmith,dc=example,dc=com", "attributes": {"cn": ["jsmith"], "memberOf": []}},
+            ], []),  # listing search
+            (True, [], [
+                {"dn": "cn=admins,ou=groups,dc=example,dc=com",
+                 "attributes": {"member": ["cn=jdoe,dc=example,dc=com"]}},
+                {"dn": "cn=editors,ou=groups,dc=example,dc=com",
+                 "attributes": {"member": ["cn=jsmith,dc=example,dc=com"]}},
+            ], []),  # one batched membership-index search
+        ]
+        users = backend.list_users()
+        # Exactly two directory round trips total, regardless of entry count.
+        assert conn.search.call_count == 2
+        assert {u.username: u.role for u in users} == {"jdoe": Role.ADMIN, "jsmith": Role.EDITOR}
+
+    def test_populated_member_of_skips_index_build(self, fake_ldap3):
+        """When every entry already has memberOf, no extra membership search is needed."""
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [
+            {"dn": "cn=jdoe,dc=example,dc=com", "attributes": {
+                "cn": ["jdoe"], "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
+            }},
+        ], [])
+        backend.list_users()
+        assert conn.search.call_count == 1
+
 
 # ---------------------------------------------------------------------------
 # Write Operations
@@ -650,6 +790,14 @@ class TestExplicitGroups:
     def test_multiple_dns_separated_by_semicolon(self):
         backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=f"{AD_ADMINS}; CN=Other,DC=example,DC=com")
         assert backend.explicit_groups[Role.ADMIN] == [AD_ADMINS, "CN=Other,DC=example,DC=com"]
+
+    def test_escaped_semicolon_preserved_within_a_dn(self):
+        """A DN containing an escaped ``;`` (e.g. in a CN) must not be split there."""
+        dn_with_escaped_semicolon = r"CN=Sales\;EMEA,OU=Groups,DC=example,DC=com"
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_ADMIN=f"{dn_with_escaped_semicolon}; {AD_VIEWERS}"
+        )
+        assert backend.explicit_groups[Role.ADMIN] == [dn_with_escaped_semicolon, AD_VIEWERS]
 
     def test_member_of_match(self):
         backend = make_backend(AD_CONFIG)
