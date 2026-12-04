@@ -53,6 +53,20 @@ installs need:
 | `persistence.enabled` | `true` | PVC for `/data`. An `emptyDir` when disabled. |
 | `ingress.enabled` | `false` | Expose the webserver through an Ingress. |
 
+### Run attribution
+
+Opt-in. When enabled, runs and backfills launched through the UI are tagged with the
+logged-in user (`authkit/user=<username>`), for the mutations AuthKit covers — see the
+main README's Run attribution section for what that does and doesn't guarantee. Disabled
+by default:
+
+```yaml
+authkit:
+  runTags:
+    enabled: false
+    userKey: authkit/user
+```
+
 ### Secrets
 
 The chart-managed Secret holds `secretKey`, `adminPassword`, `databaseUrl`,

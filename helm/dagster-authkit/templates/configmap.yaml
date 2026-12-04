@@ -16,6 +16,8 @@ data:
   DAGSTER_AUTH_RATE_LIMIT_WINDOW: {{ .Values.authkit.rateLimit.windowSeconds | quote }}
   DAGSTER_AUTH_UNKNOWN_MUTATION_ROLE: {{ .Values.authkit.rbac.unknownMutationRole | quote }}
   DAGSTER_AUTH_REST_WRITE_ROLE: {{ .Values.authkit.rbac.restWriteRole | quote }}
+  DAGSTER_AUTH_RUN_TAGS_ENABLED: {{ .Values.authkit.runTags.enabled | quote }}
+  DAGSTER_AUTH_RUN_TAG_USER_KEY: {{ .Values.authkit.runTags.userKey | quote }}
   DAGSTER_AUTH_PROXY_USER_HEADER: {{ .Values.authkit.proxy.userHeader | quote }}
   DAGSTER_AUTH_PROXY_GROUPS_HEADER: {{ .Values.authkit.proxy.groupsHeader | quote }}
   DAGSTER_AUTH_PROXY_EMAIL_HEADER: {{ .Values.authkit.proxy.emailHeader | quote }}
