@@ -817,6 +817,32 @@ class TestExplicitGroups:
         spaced = AD_ADMINS.replace(",", " , ").replace("=", " = ")
         assert backend._determine_role(USER_DN, {"memberOf": [spaced]}) == Role.ADMIN
 
+    def test_literal_and_hex_escapes_of_the_same_character_are_equivalent(self):
+        """``\\,`` and ``\\2c`` both mean a literal comma; a group DN written with one
+        escape form must still match a ``memberOf`` value serialised with the other."""
+        comma_group = r"CN=Ops\, East,OU=Groups,DC=example,DC=com"
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=comma_group)
+        hex_escaped_member_of = r"CN=Ops\2C East,OU=Groups,DC=example,DC=com"
+        assert backend._determine_role(USER_DN, {"memberOf": [hex_escaped_member_of]}) == Role.ADMIN
+
+    def test_hex_escape_in_config_matches_literal_escape_from_directory(self):
+        comma_group = r"CN=Ops\2C East,OU=Groups,DC=example,DC=com"
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=comma_group)
+        literal_escaped_member_of = r"CN=Ops\, East,OU=Groups,DC=example,DC=com"
+        assert (
+            backend._determine_role(USER_DN, {"memberOf": [literal_escaped_member_of]})
+            == Role.ADMIN
+        )
+
+    def test_escaped_comma_inside_a_value_is_not_treated_as_a_dn_separator(self):
+        """An escaped comma must stay part of the RDN value, not split it into two."""
+        comma_group = r"CN=Ops\, East,OU=Groups,DC=example,DC=com"
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=comma_group)
+        # A real (unescaped) comma there would be a different, 5-component DN and must
+        # not match.
+        different_dn = "CN=Ops,East,OU=Groups,DC=example,DC=com"
+        assert backend._determine_role(USER_DN, {"memberOf": [different_dn]}) == Role.VIEWER
+
     def test_explicit_wins_over_pattern_for_that_role(self):
         backend = make_backend(
             DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com",
@@ -853,6 +879,31 @@ class TestRequireGroup:
         )
         assert backend._determine_role(USER_DN, {"title": ["EDITOR"]}) == Role.EDITOR
 
+    def test_role_attribute_only_satisfies_the_constructor_check(self):
+        """REQUIRE_GROUP must accept a role-attribute-only config: ``_match_role``
+        already treats a role-attribute match as satisfying it, so the constructor
+        should not reject that same configuration up front."""
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true", DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE="title"
+        )
+        assert backend._determine_role(USER_DN, {"title": ["ADMIN"]}) == Role.ADMIN
+        assert backend._determine_role(USER_DN, {}) is None
+
+    def test_role_attribute_only_authenticate_round_trip(self, fake_ldap3):
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true", DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE="title"
+        )
+        conn = fake_ldap3["connection"]
+        conn.bind.return_value = (True, {}, None, None)
+        conn.search.return_value = (
+            True,
+            [],
+            [{"dn": USER_DN, "attributes": {"title": ["LAUNCHER"]}}],
+            [],
+        )
+        user = backend.authenticate("jdoe", "pw")
+        assert user is not None and user.role == Role.LAUNCHER
+
     def test_authenticate_refuses_user_outside_groups(self, fake_ldap3):
         backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
         conn = fake_ldap3["connection"]
@@ -888,12 +939,25 @@ class TestNestedGroups:
         backend = self._backend()
         conn = fake_ldap3["connection"]
         conn.search.return_value = (True, {}, [], [])  # member of nothing
-        backend._determine_role(USER_DN, {})
+        assert backend._determine_role(USER_DN, {}) == Role.VIEWER
         searched = [c.kwargs for c in conn.search.call_args_list]
         assert [s["search_base"] for s in searched] == [AD_ADMINS, AD_EDITORS, AD_LAUNCHERS, AD_VIEWERS]
         assert all("1.2.840.113556.1.4.1941" in s["search_filter"] for s in searched)
         assert all(USER_DN in s["search_filter"] for s in searched)
         assert all(s["search_scope"] == "BASE" for s in searched)
+
+    def test_non_member_defaults_to_viewer(self, fake_ldap3):
+        """Direct, non-nested non-membership: no mapped group matches -> VIEWER."""
+        backend = self._backend()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        assert backend._determine_role(USER_DN, {}) == Role.VIEWER
+
+    def test_non_member_refused_when_require_group(self, fake_ldap3):
+        backend = self._backend(DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        assert backend._determine_role(USER_DN, {}) is None
 
     def test_highest_matching_role_wins_and_stops(self, fake_ldap3):
         backend = self._backend()
@@ -996,6 +1060,68 @@ class TestNestedGroups:
         backend._determine_role(USER_DN, {})
         conn.unbind.assert_called()
 
+    def test_opens_its_own_connection_without_service_conn(self, fake_ldap3):
+        """``authenticate`` has no reusable service connection on hand (its own ``conn``
+        is bound as the end user), so the nested check must open and close its own."""
+        backend = self._backend()
+        ldap3 = fake_ldap3["ldap3"]
+        ldap3.Connection.reset_mock()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        backend._match_role_nested(USER_DN, {})
+        assert ldap3.Connection.call_count == 1
+        conn.unbind.assert_called()
+
+    def test_reuses_a_provided_service_connection(self, fake_ldap3):
+        """When a service connection is supplied (``get_user``/``list_users``), no new
+        connection is opened and the caller keeps ownership (no unbind here)."""
+        backend = self._backend()
+        ldap3 = fake_ldap3["ldap3"]
+        ldap3.Connection.reset_mock()
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, {}, [], [])
+        conn.unbind.reset_mock()
+        backend._match_role_nested(USER_DN, {}, service_conn=conn)
+        assert ldap3.Connection.call_count == 0
+        conn.unbind.assert_not_called()
+
+    def test_get_user_reuses_single_connection(self, fake_ldap3):
+        """``get_user`` must not open a second (service) connection per nested check."""
+        backend = self._backend()
+        ldap3 = fake_ldap3["ldap3"]
+        conn = fake_ldap3["connection"]
+        conn.search.side_effect = [
+            (True, [], [{"dn": USER_DN}], []),  # find user
+            (True, [], [{"dn": USER_DN, "attributes": {}}], []),  # attributes
+            (True, {}, [], []),  # ADMIN
+            (True, {}, [], []),  # EDITOR
+            (True, {}, [], []),  # LAUNCHER
+            (True, {}, [{"dn": AD_VIEWERS, "type": "searchResEntry"}], []),  # VIEWER
+        ]
+        user = backend.get_user("jdoe")
+        assert user is not None and user.role == Role.VIEWER
+        # _find_user_dn's own connection + get_user's service connection; the nested
+        # group check must not open a third one.
+        assert ldap3.Connection.call_count == 2
+
+    def test_list_users_reuses_single_connection_across_many_users(self, fake_ldap3):
+        """``list_users`` must reuse one service connection for nested checks across
+        every entry instead of opening one per user (U users x G groups previously)."""
+        backend = self._backend()
+        ldap3 = fake_ldap3["ldap3"]
+        conn = fake_ldap3["connection"]
+        entries = [
+            {"dn": f"CN=user{i},OU=Users,DC=example,DC=com", "attributes": {"cn": [f"user{i}"]}}
+            for i in range(5)
+        ]
+        conn.search.side_effect = [
+            (True, [], entries, []),  # list_users' own search
+        ] + [(True, {}, [], [])] * (4 * len(entries))  # ADMIN/EDITOR/LAUNCHER/VIEWER miss, per user
+        users = backend.list_users()
+        assert len(users) == 5
+        assert all(u.role == Role.VIEWER for u in users)
+        assert ldap3.Connection.call_count == 1
+
 
 class TestCanonicalUsername:
     def test_default_uses_typed_username(self, fake_ldap3):
@@ -1019,3 +1145,30 @@ class TestCanonicalUsername:
         conn.search.return_value = (True, [], [{"dn": "x", "attributes": {}}], [])
         backend._get_user_attributes(USER_DN)
         assert "sAMAccountName" in conn.search.call_args.kwargs["attributes"]
+
+    def test_authenticate_then_get_user_round_trip_via_user_filter(self, fake_ldap3):
+        """The username ``authenticate()`` hands back must itself be resolvable by
+        ``get_user()`` through the configured ``USER_FILTER``, otherwise login and a
+        later lookup disagree about who the user is."""
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_USER_FILTER="(sAMAccountName={username})",
+            DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE="sAMAccountName",
+        )
+        conn = fake_ldap3["connection"]
+        conn.bind.return_value = (True, {}, None, None)
+        conn.search.return_value = (
+            True,
+            [],
+            [{"dn": USER_DN, "attributes": {"sAMAccountName": ["jdoe"]}}],
+            [],
+        )
+
+        user = backend.authenticate("JDoe", "pw")
+        assert user is not None
+        assert user.username == "jdoe"  # canonical, not the typed "JDoe"
+
+        # get_user() must be able to re-find the same person using the username
+        # authenticate() just returned, via the *same* USER_FILTER.
+        backend.get_user(user.username)
+        find_dn_call = conn.search.call_args_list[-2]  # [-1] is the attributes fetch
+        assert find_dn_call.kwargs["search_filter"] == "(sAMAccountName=jdoe)"

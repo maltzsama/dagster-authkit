@@ -99,10 +99,17 @@ class LDAPAuthBackend(AuthBackend):
         # Attribute holding the canonical username (e.g. sAMAccountName). Default: as typed.
         self.username_attribute = config.get("DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE")
 
-        if self.require_group and not (self.explicit_groups or self.group_mappings):
+        # A role from ROLE_ATTRIBUTE counts as a match in ``_match_role`` (see
+        # TestRequireGroup.test_role_attribute_counts_as_a_match), so it must also count
+        # here: otherwise a role-attribute-only configuration could never enable
+        # REQUIRE_GROUP even though it already produces a definite "no role" result.
+        if self.require_group and not (
+            self.explicit_groups or self.group_mappings or self.role_attribute
+        ):
             raise ValueError(
-                "DAGSTER_AUTH_LDAP_REQUIRE_GROUP=true needs at least one role group "
-                "(DAGSTER_AUTH_LDAP_GROUP_<ROLE> or DAGSTER_AUTH_LDAP_GROUP_PATTERN)"
+                "DAGSTER_AUTH_LDAP_REQUIRE_GROUP=true needs at least one role source "
+                "(DAGSTER_AUTH_LDAP_GROUP_<ROLE>, DAGSTER_AUTH_LDAP_GROUP_PATTERN or "
+                "DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE)"
             )
 
         self.server = None
@@ -245,7 +252,10 @@ class LDAPAuthBackend(AuthBackend):
 
             try:
                 attrs = self._get_user_attributes(user_dn, conn)
-                role = self._determine_role(user_dn, attrs, conn=conn)
+                # ``conn`` is already bound with the service account, so it can double as
+                # the ``service_conn`` reused for nested-group checks instead of opening a
+                # second one.
+                role = self._determine_role(user_dn, attrs, conn=conn, service_conn=conn)
                 if role is None:
                     return None
 
@@ -383,28 +393,46 @@ class LDAPAuthBackend(AuthBackend):
 
     @staticmethod
     def _norm_dn(dn: str) -> str:
-        """Comparable form of a DN: case-insensitive, no space around ``,`` and ``=``."""
-        s = str(dn).strip().lower()
+        """
+        Comparable form of a DN: case-insensitive, no space around unescaped ``,``/``=``,
+        and with backslash-escaped characters unescaped to their literal value.
+
+        RFC 4514 lets the same character be written either as a literal backslash escape
+        (``\\,``) or as a two-digit hex escape (``\\2c``); both must normalise to the same
+        key so that, e.g., a group DN configured with a literal escape still matches a
+        ``memberOf`` value the directory serialises using the hex form (or vice-versa).
+        Unescaping happens before ``,``/``=`` are treated as separators, so an escaped
+        comma or equals sign inside a value is never mistaken for a DN component boundary.
+        """
+        s = str(dn).strip()
         out: List[str] = []
-        protected = 0  # out[:protected] must not be trimmed (escaped chars)
         i = 0
-        while i < len(s):
+        n = len(s)
+        hexdigits = "0123456789abcdefABCDEF"
+        while i < n:
             ch = s[i]
-            if ch == "\\" and i + 1 < len(s):
-                out.append(s[i : i + 2])
-                protected = len(out)
-                i += 2
+            if ch == "\\" and i + 1 < n:
+                if i + 2 < n and s[i + 1] in hexdigits and s[i + 2] in hexdigits:
+                    # \XX hex-escaped byte -> literal character (ASCII range only; a
+                    # non-ASCII hex escape is left as-is rather than mis-decoded).
+                    code = int(s[i + 1 : i + 3], 16)
+                    out.append(chr(code) if code < 128 else s[i : i + 3])
+                    i += 3
+                else:
+                    # \<char> -> literal char, backslash dropped.
+                    out.append(s[i + 1])
+                    i += 2
             elif ch in ",=":
-                while len(out) > protected and out[-1].isspace():
+                while out and out[-1].isspace():
                     out.pop()
                 out.append(ch)
                 i += 1
-                while i < len(s) and s[i].isspace():
+                while i < n and s[i].isspace():
                     i += 1
             else:
                 out.append(ch)
                 i += 1
-        return "".join(out)
+        return "".join(out).lower()
 
     def _groups_for(self, role: Role) -> List[str]:
         """Group DNs that grant ``role``: explicit config first, else the pattern."""
@@ -420,6 +448,7 @@ class LDAPAuthBackend(AuthBackend):
         attrs: Dict[str, List[str]],
         conn=None,
         group_members: Optional[Dict[str, List[str]]] = None,
+        service_conn=None,
     ) -> Optional[Role]:
         """
         Determine the user's role.
@@ -428,10 +457,16 @@ class LDAPAuthBackend(AuthBackend):
         (see ``_build_membership_index``), used by ``list_users`` to avoid a fresh
         service bind and domain-wide search per entry whose ``memberOf`` is empty.
 
+        ``service_conn`` is an optional connection already bound with the service
+        account (``bind_dn``/``bind_password``), reused for nested-group checks (see
+        ``_match_role_nested``) instead of opening a new one per call. Callers must not
+        pass a user-bound connection here, since its directory permissions may not
+        include reading the mapped groups.
+
         Returns ``None`` only when ``require_group`` is set and the user is in none of the
         mapped groups; otherwise falls back to VIEWER.
         """
-        role = self._match_role(user_dn, attrs, conn, group_members)
+        role = self._match_role(user_dn, attrs, conn, group_members, service_conn)
         if role is not None:
             return role
 
@@ -457,6 +492,7 @@ class LDAPAuthBackend(AuthBackend):
         attrs: Dict[str, List[str]],
         conn=None,
         group_members: Optional[Dict[str, List[str]]] = None,
+        service_conn=None,
     ) -> Optional[Role]:
         """Highest role the user qualifies for, or ``None`` if no group/attribute matches."""
         has_group_config = bool(self.explicit_groups or self.group_mappings)
@@ -464,7 +500,7 @@ class LDAPAuthBackend(AuthBackend):
         if has_group_config and self.nested_groups:
             # Ask the directory per mapped group; transitive membership is resolved server-side.
             # Errors propagate on purpose: a failed lookup must not silently change a role.
-            role = self._match_role_nested(user_dn, attrs)
+            role = self._match_role_nested(user_dn, attrs, service_conn=service_conn)
             if role is not None:
                 logger.info(f"LDAP: Role {role.name} assigned to {user_dn} (nested)")
                 return role
@@ -515,18 +551,32 @@ class LDAPAuthBackend(AuthBackend):
 
         return None
 
-    def _match_role_nested(self, user_dn: str, attrs: Dict[str, List[str]]) -> Optional[Role]:
-        """Check each mapped group with the AD LDAP_MATCHING_RULE_IN_CHAIN, highest role first."""
+    def _match_role_nested(
+        self, user_dn: str, attrs: Dict[str, List[str]], service_conn=None
+    ) -> Optional[Role]:
+        """
+        Check each mapped group with the AD LDAP_MATCHING_RULE_IN_CHAIN, highest role first.
+
+        ``service_conn``, if given, must already be bound with the service account and is
+        reused as-is (not unbound here). This lets ``list_users``/``get_user`` share a
+        single service connection across many users instead of opening one per user; when
+        not given (e.g. from ``authenticate``, where the only available connection is
+        bound as the end user and may not have permission to read the mapped groups),
+        a dedicated service-bound connection is opened and unbound for this call only.
+        """
         from ldap3 import SAFE_SYNC, Connection
 
-        conn = Connection(
-            self.server,
-            user=self.bind_dn,
-            password=self.bind_password,
-            client_strategy=SAFE_SYNC,
-            auto_bind=True,
-            receive_timeout=self._get_timeout(),
-        )
+        owns_connection = service_conn is None
+        conn = service_conn
+        if conn is None:
+            conn = Connection(
+                self.server,
+                user=self.bind_dn,
+                password=self.bind_password,
+                client_strategy=SAFE_SYNC,
+                auto_bind=True,
+                receive_timeout=self._get_timeout(),
+            )
         try:
             for role in self._ROLE_PRIORITY:
                 for group_dn in self._groups_for(role):
@@ -546,7 +596,8 @@ class LDAPAuthBackend(AuthBackend):
 
             return None
         finally:
-            conn.unbind()
+            if owns_connection:
+                conn.unbind()
 
     @staticmethod
     def _first_raw_value(attrs: Dict[str, Any], key: str) -> Any:
@@ -796,8 +847,15 @@ class LDAPAuthBackend(AuthBackend):
                 for entry in response:
                     raw_attrs = entry.get("attributes", {})
                     username = self._first_value(raw_attrs, "cn", "unknown")
+                    # Reuse the single service-bound ``conn`` opened above for nested-group
+                    # checks too, instead of opening a fresh connection per user (see
+                    # ``_match_role_nested``).
                     role = self._determine_role(
-                        entry["dn"], raw_attrs, conn, group_members=group_members
+                        entry["dn"],
+                        raw_attrs,
+                        conn,
+                        group_members=group_members,
+                        service_conn=conn,
                     )
                     if role is None:
                         continue
