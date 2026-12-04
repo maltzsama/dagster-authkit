@@ -55,14 +55,16 @@ installs need:
 
 ### Run attribution
 
-Runs and backfills launched through the UI are tagged with the logged-in user
-(`dagster/user=<username>`). It is enabled by default:
+Opt-in. When enabled, runs and backfills launched through the UI are tagged with the
+logged-in user (`authkit/user=<username>`), for the mutations AuthKit covers — see the
+main README's Run attribution section for what that does and doesn't guarantee. Disabled
+by default:
 
 ```yaml
 authkit:
   runTags:
-    enabled: true
-    userKey: dagster/user
+    enabled: false
+    userKey: authkit/user
 ```
 
 ### Secrets

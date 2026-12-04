@@ -1,9 +1,16 @@
 """
 Run attribution: stamp the authenticated user onto the runs and backfills they launch.
 
+This is best-effort attribution for launches that go through AuthKit's covered GraphQL
+mutations (see ``RUN_TAG_TARGETS``) — not a complete or immutable audit trail. Scheduled
+and sensor-triggered runs have no AuthKit user to attribute and are left untagged; a tag
+is just a mutable run attribute, not a tamper-evident record. Disabled by default
+(``DAGSTER_AUTH_RUN_TAGS_ENABLED``); see the README for what is and isn't covered.
+
 The middleware already parses every ``POST /graphql`` body for RBAC. For the mutations that
-create runs or backfills this module rewrites the request so that the Dagster tag
-``dagster/user`` (configurable) carries the username of the logged-in user.
+create runs or backfills this module rewrites the request so that a tag (``authkit/user`` by
+default, configurable, and deliberately outside the ``dagster/`` namespace Dagster reserves
+for its own tags) carries the username of the logged-in user.
 
 Why rewrite the request rather than patch Dagster internals:
 
@@ -43,7 +50,7 @@ from graphql import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_TAG_KEY = "dagster/user"
+DEFAULT_USER_TAG_KEY = "authkit/user"
 
 # mutation -> [(argument name, path to the tag list inside the argument, argument is a list)]
 _EXEC_TAGS = ("executionMetadata", "tags")

@@ -139,10 +139,10 @@ authkit:
     unknownMutationRole: ADMIN
     restWriteRole: EDITOR
 
-  # --- Run attribution: tag runs and backfills with the launching user ---
+  # --- Run attribution (opt-in): tag runs and backfills with the launching user ---
   runTags:
-    enabled: true
-    userKey: dagster/user
+    enabled: false
+    userKey: authkit/user
 
   # --- LDAP (when backend=ldap) ---
   ldap:

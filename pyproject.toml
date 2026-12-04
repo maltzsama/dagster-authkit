@@ -41,8 +41,13 @@ classifiers = [
 
 # Core dependencies (Always installed)
 dependencies = [
-    "dagster>=1.10.0,<2.0.0",
-    "dagster-webserver>=1.10.0,<2.0.0",
+    # 1.10.8 is the actual floor, not 1.10.0: Dagster's GraphQL `ReexecutionParams` input
+    # type only gained the `extraTags` field in 1.10.8, and the run-attribution feature
+    # (dagster_authkit/core/run_tags.py) relies on it for launchRunReexecution /
+    # launchPipelineReexecution via `reexecutionParams`. On 1.10.0-1.10.7 that rewrite
+    # would send Dagster a field it doesn't recognize and the mutation would be rejected.
+    "dagster>=1.10.8,<2.0.0",
+    "dagster-webserver>=1.10.8,<2.0.0",
     "starlette>=0.52.1",
     "itsdangerous>=2.2.0",
     "python-multipart>=0.0.22",

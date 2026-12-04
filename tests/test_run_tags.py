@@ -495,17 +495,35 @@ async def _post(body_obj, role=Role.LAUNCHER, **cfg):
     return seen, sent
 
 
+@pytest.fixture(autouse=True)
+def _restore_run_tag_config():
+    """Run attribution is opt-in; tests that enable/reconfigure it via ``_post(**cfg)``
+    must not leak that state into other tests."""
+    original_enabled = config.RUN_TAGS_ENABLED
+    original_key = config.RUN_TAG_USER_KEY
+    yield
+    config.RUN_TAGS_ENABLED = original_enabled
+    config.RUN_TAG_USER_KEY = original_key
+
+
 class TestMiddleware:
     @pytest.mark.asyncio
-    async def test_launch_is_tagged(self):
-        seen, _ = await _post({"query": LAUNCH, "variables": {"p": {}}})
+    async def test_disabled_by_default(self):
+        """Run attribution must be off unless explicitly enabled."""
+        original = {"query": LAUNCH, "variables": {"p": {}}}
+        seen, _ = await _post(original)
+        assert seen["body"] == original
+
+    @pytest.mark.asyncio
+    async def test_launch_is_tagged_when_enabled(self):
+        seen, _ = await _post({"query": LAUNCH, "variables": {"p": {}}}, RUN_TAGS_ENABLED=True)
         assert seen["body"]["variables"]["p"]["executionMetadata"]["tags"] == [
-            {"key": "dagster/user", "value": "jdoe"}
+            {"key": "authkit/user", "value": "jdoe"}
         ]
 
     @pytest.mark.asyncio
     async def test_content_length_matches_rewritten_body(self):
-        seen, _ = await _post({"query": LAUNCH, "variables": {"p": {}}})
+        seen, _ = await _post({"query": LAUNCH, "variables": {"p": {}}}, RUN_TAGS_ENABLED=True)
         assert int(seen["headers"][b"content-length"]) == len(json.dumps(seen["body"]).encode())
 
     @pytest.mark.asyncio
@@ -514,7 +532,8 @@ class TestMiddleware:
             [
                 {"query": LAUNCH, "variables": {"p": {}}},
                 {"query": "query { runsOrError { __typename } }"},
-            ]
+            ],
+            RUN_TAGS_ENABLED=True,
         )
         assert seen["body"][0]["variables"]["p"]["executionMetadata"]["tags"][0]["value"] == "jdoe"
         assert "variables" not in seen["body"][1]
@@ -522,33 +541,31 @@ class TestMiddleware:
     @pytest.mark.asyncio
     async def test_queries_pass_through_unchanged(self):
         original = {"query": "query { runsOrError { __typename } }"}
-        seen, _ = await _post(original)
+        seen, _ = await _post(original, RUN_TAGS_ENABLED=True)
         assert seen["body"] == original
 
     @pytest.mark.asyncio
-    async def test_disabled_flag(self):
+    async def test_disabled_flag_explicit(self):
         original = {"query": LAUNCH, "variables": {"p": {}}}
-        try:
-            seen, _ = await _post(original, RUN_TAGS_ENABLED=False)
-        finally:
-            config.RUN_TAGS_ENABLED = True
+        seen, _ = await _post(original, RUN_TAGS_ENABLED=False)
         assert seen["body"] == original
 
     @pytest.mark.asyncio
     async def test_custom_key(self):
-        try:
-            seen, _ = await _post(
-                {"query": LAUNCH, "variables": {"p": {}}}, RUN_TAG_USER_KEY="x/launched_by"
-            )
-        finally:
-            config.RUN_TAG_USER_KEY = "dagster/user"
+        seen, _ = await _post(
+            {"query": LAUNCH, "variables": {"p": {}}},
+            RUN_TAGS_ENABLED=True,
+            RUN_TAG_USER_KEY="x/launched_by",
+        )
         assert seen["body"]["variables"]["p"]["executionMetadata"]["tags"] == [
             {"key": "x/launched_by", "value": "jdoe"}
         ]
 
     @pytest.mark.asyncio
     async def test_unsafe_shape_is_rejected_not_forwarded(self):
-        seen, sent = await _post({"query": LAUNCH, "variables": {"p": "bad"}})
+        seen, sent = await _post(
+            {"query": LAUNCH, "variables": {"p": "bad"}}, RUN_TAGS_ENABLED=True
+        )
         assert "body" not in seen
         assert sent[0]["status"] == 400
 

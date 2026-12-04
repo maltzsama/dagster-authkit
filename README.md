@@ -188,12 +188,19 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 
 ## 🏷️ Run attribution
 
-Runs and backfills launched through the UI or the GraphQL API are tagged with the logged-in user, e.g. `dagster/user=jdoe`, so you can see who launched a run in its tags and filter runs by tag.
+Opt-in. When enabled, runs and backfills launched through the UI or the GraphQL API via one of
+the mutations below are tagged with the logged-in user, e.g. `authkit/user=jdoe`, so you can see
+who launched a run in its tags and filter runs by tag.
+
+This is attribution for launches covered by AuthKit, not a complete or immutable audit trail:
+coverage is limited to the mutations listed below, a tag is a mutable run attribute that anyone
+with run-edit access could change afterwards, and runs started by schedules or sensors have no
+AuthKit user to attribute (see Limitations).
 
 | Variable | Default | |
 |----------|---------|--|
-| `DAGSTER_AUTH_RUN_TAGS_ENABLED` | `true` | Set to `false` to turn attribution off |
-| `DAGSTER_AUTH_RUN_TAG_USER_KEY` | `dagster/user` | Tag key |
+| `DAGSTER_AUTH_RUN_TAGS_ENABLED` | `false` | Set to `true` to turn attribution on |
+| `DAGSTER_AUTH_RUN_TAG_USER_KEY` | `authkit/user` | Tag key. Kept outside the `dagster/` namespace Dagster reserves for its own tags |
 
 This works with every backend, not only LDAP.
 
@@ -214,11 +221,15 @@ Arguments given inline in the query, through `variables`, or mixed, are all hand
 - RBAC is checked before tagging, so a user without launch permission is refused as before.
 - Dagster does not accept mutations over its WebSocket endpoint, so the HTTP path is the only one to cover.
 
-**Limitations**
+**Limitations.** This is attribution for the launches AuthKit covers, not a complete or
+immutable audit trail — treat it as a convenience for "who launched this", not as evidence
+that would hold up under tampering.
 - Runs started by schedules and sensors have no user, so they are not tagged.
 - Re-executing a backfill (`reexecutePartitionBackfill`) keeps the tags of the original backfill.
-- On re-execution the new user replaces the parent run's `dagster/user` tag because Dagster applies `extraTags` last. This was verified on Dagster 1.13; it relies on that ordering.
-- The tag key uses the `dagster/` prefix, which Dagster uses for its own tags. Choose another key with `DAGSTER_AUTH_RUN_TAG_USER_KEY` if you want to stay out of that namespace.
+- On re-execution the new user replaces the parent run's `authkit/user` tag because Dagster applies `extraTags` last. This was verified on Dagster 1.13; it relies on that ordering.
+- The tag is a mutable run attribute: anyone with run-edit access in Dagster can change or remove it after the fact, so don't rely on it where tamper-evidence matters.
+- The default tag key, `authkit/user`, is deliberately outside the `dagster/` namespace Dagster reserves for its own tags. If you override `DAGSTER_AUTH_RUN_TAG_USER_KEY` back into that namespace, you take on the risk of colliding with a current or future Dagster-owned tag.
+- Only tested against the Dagster versions in CI; if you run a Dagster version near the edges of the supported range (`dagster>=1.10.8,<2.0.0`), verify attribution still works after upgrading, since it depends on the shape of Dagster's GraphQL schema.
 
 ---
 

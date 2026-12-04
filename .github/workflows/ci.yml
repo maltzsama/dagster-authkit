@@ -14,12 +14,23 @@ permissions:
 
 jobs:
   test:
-    name: Test Python ${{ matrix.python-version }}
+    name: Test Python ${{ matrix.python-version }} / Dagster ${{ matrix.dagster-version }}
     runs-on: ubuntu-latest
 
     strategy:
       matrix:
         python-version: ['3.10', '3.11', '3.12']
+        # Oldest and newest Dagster versions we claim to support (see pyproject.toml).
+        # Run attribution rewrites GraphQL requests against Dagster's schema, so a
+        # version bump there can silently break it; pin both ends to catch that.
+        dagster-version: ['1.10.8', '']
+        exclude:
+          # The version matrix only needs to run on one Python version; skip the rest
+          # to keep the job count down.
+          - python-version: '3.11'
+            dagster-version: '1.10.8'
+          - python-version: '3.12'
+            dagster-version: '1.10.8'
 
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +47,13 @@ jobs:
 
       - name: Install dependencies
         run: uv pip install --system -e '.[dev,sqlite]'
+
+      - name: Pin Dagster version under test
+        if: matrix.dagster-version != ''
+        run: |
+          uv pip install --system \
+            "dagster==${{ matrix.dagster-version }}" \
+            "dagster-webserver==${{ matrix.dagster-version }}"
 
       - name: Run linter (ruff)
         run: uv run ruff check .
@@ -61,7 +79,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v5
         with:
-          name: pytest-results-${{ matrix.python-version }}
+          name: pytest-results-${{ matrix.python-version }}-dagster${{ matrix.dagster-version }}
           path: |
             .pytest_cache/
             coverage.xml
