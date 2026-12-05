@@ -356,3 +356,12 @@ class TestRedisBackend:
         mock_redis.smembers.return_value = {"t1", "t2", "t3"}
         mock_redis.delete.return_value = 1
         assert backend.revoke_all("admin") == 1
+
+    def test_client_has_finite_socket_timeouts(self, backend):
+        """An unresponsive Redis must fail a call rather than block it forever."""
+        import redis
+
+        kwargs = redis.from_url.call_args.kwargs
+        assert kwargs["socket_connect_timeout"] == backend.SOCKET_CONNECT_TIMEOUT
+        assert kwargs["socket_timeout"] == backend.SOCKET_TIMEOUT
+        assert 0 < backend.SOCKET_TIMEOUT <= 30

@@ -87,16 +87,28 @@ class RedisBackend(SessionBackend):
     Uses ``SETEX`` for token storage and Redis ``SET`` for per-user
     token indexing, enabling efficient ``revoke_all``.
 
+    Socket timeouts are finite so that an unresponsive Redis fails a call
+    instead of blocking it forever. Query parameters in ``redis_url``
+    (e.g. ``?socket_timeout=10``) take precedence over these defaults.
+
     Args:
         redis_url: Redis connection URL (``redis://`` or ``rediss://``).
         max_age:   Session TTL in seconds.
     """
 
+    SOCKET_CONNECT_TIMEOUT = 5.0  # seconds
+    SOCKET_TIMEOUT = 5.0  # seconds
+
     def __init__(self, redis_url: str, max_age: int):
         """Initialise Redis connection."""
         import redis
 
-        self.client = redis.from_url(redis_url, decode_responses=True)
+        self.client = redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=self.SOCKET_CONNECT_TIMEOUT,
+            socket_timeout=self.SOCKET_TIMEOUT,
+        )
         self.max_age = max_age
 
     def create(self, user_data: Dict[str, Any]) -> str:
