@@ -54,6 +54,12 @@ class PeeweeAuthBackend(AuthBackend):
     Automatically detects and handles legacy _meta.database for backward compat.
     """
 
+    # Outcome of the session revocation done by the last account change
+    # (password, role, deactivation). False means the user's stored sessions
+    # (Redis) could not be revoked and stay valid until they expire; the CLI
+    # reports it instead of claiming the sessions were revoked.
+    sessions_revoked: bool = True
+
     def __init__(self, config: Dict[str, Any]):
         """
         Initialise database connection, create tables, run migrations, bootstrap admin.
@@ -227,10 +233,10 @@ class PeeweeAuthBackend(AuthBackend):
         UserTable.update(session_version=UserTable.session_version + 1).where(
             UserTable.username == username
         ).execute()
-        self._revoke_stored_sessions(username)
+        self.sessions_revoked = self._revoke_stored_sessions(username)
 
     @staticmethod
-    def _revoke_stored_sessions(username: str) -> None:
+    def _revoke_stored_sessions(username: str) -> bool:
         """Drop the user's sessions from a stateful session store (Redis).
 
         Redis sessions are not tied to session_version, so the bump alone would
@@ -239,6 +245,9 @@ class PeeweeAuthBackend(AuthBackend):
 
         Best-effort: the credential/role change is already committed, so a
         session store failure is logged instead of raised.
+
+        Returns:
+            ``False`` if the session store failed, ``True`` otherwise.
         """
         try:
             # Imported here to avoid a circular import; inside the try because
@@ -254,7 +263,8 @@ class PeeweeAuthBackend(AuthBackend):
                 "Existing sessions stay valid until they expire.",
                 exc_info=True,
             )
-
+            return False
+        return True
 
     @staticmethod
     def get_session_version(username: str) -> int:

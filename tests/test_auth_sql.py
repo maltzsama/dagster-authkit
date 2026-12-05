@@ -299,3 +299,21 @@ class TestStoredSessionRevocation:
         backend.add_user("suser", "pass", Role.VIEWER)
         backend.change_password("suser", "newpass")
         assert seen == [2]
+
+    def test_outcome_of_last_revocation_is_reported(self, backend, store):
+        """The CLI reads sessions_revoked to avoid claiming a revocation that failed."""
+        backend.add_user("suser", "pass", Role.VIEWER)
+
+        store.revoke_all.side_effect = ConnectionError("redis down")
+        backend.change_password("suser", "newpass")
+        assert backend.sessions_revoked is False
+
+        store.revoke_all.side_effect = None
+        backend.change_role("suser", Role.ADMIN)
+        assert backend.sessions_revoked is True
+
+    def test_db_backed_cookie_sessions_count_as_revoked(self, backend, store):
+        store.revoke_all.side_effect = NotImplementedError
+        backend.add_user("suser", "pass", Role.VIEWER)
+        backend.change_password("suser", "newpass")
+        assert backend.sessions_revoked is True
