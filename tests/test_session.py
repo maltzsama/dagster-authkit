@@ -351,3 +351,8 @@ class TestRedisBackend:
         mock_redis.delete.assert_not_called()
         mock_redis.srem.assert_not_called()
 
+    def test_revoke_all_counts_deleted_sessions_only(self, backend, mock_redis):
+        """Tokens of naturally expired sessions linger in the index."""
+        mock_redis.smembers.return_value = {"t1", "t2", "t3"}
+        mock_redis.delete.return_value = 1
+        assert backend.revoke_all("admin") == 1

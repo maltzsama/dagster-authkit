@@ -129,12 +129,14 @@ class RedisBackend(SessionBackend):
         tokens = self.client.smembers(key)
         if not tokens:
             return 0
-        self.client.delete(*[f"sess:{t}" for t in tokens])
+        # Tokens of naturally expired sessions linger in the index, so count
+        # what DEL actually removed rather than the indexed tokens.
+        deleted = self.client.delete(*[f"sess:{t}" for t in tokens])
         # Remove only the tokens revoked above instead of deleting the whole
         # index: a session created concurrently (after SMEMBERS) must stay
         # tracked, otherwise no later revoke_all could ever reach it.
         self.client.srem(key, *tokens)
-        return len(tokens)
+        return deleted
 
 
 class CookieBackend(SessionBackend):
