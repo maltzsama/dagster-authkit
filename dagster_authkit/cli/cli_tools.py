@@ -135,6 +135,15 @@ def add_user_command(args):
     return 1
 
 
+def _warn_if_sessions_not_revoked(backend) -> None:
+    """Tell the operator when the account change could not revoke sessions."""
+    if not getattr(backend, "sessions_revoked", True):
+        print(
+            "⚠️  Warning: Could not revoke the user's active sessions (see the error "
+            "above). They stay valid until they expire."
+        )
+
+
 def change_password_command(args):
     """
     Update a user's password and revoke all their active sessions.
@@ -152,7 +161,10 @@ def change_password_command(args):
 
     if backend.change_password(args.username, new_password, performed_by="cli"):
         print(f"✅ Password updated for '{args.username}'.")
-        print("🔒 Security: All active sessions for this user were revoked.")
+        if backend.sessions_revoked:
+            print("🔒 Security: All active sessions for this user were revoked.")
+        else:
+            _warn_if_sessions_not_revoked(backend)
         return 0
 
     print(f"❌ User '{args.username}' not found.")
@@ -212,6 +224,7 @@ def delete_user_command(args):
 
     if backend.delete_user(args.username):
         print(f"✅ User '{args.username}' deleted.")
+        _warn_if_sessions_not_revoked(backend)
         return 0
 
     print("❌ Failed to delete user (not found).")
@@ -266,6 +279,7 @@ def change_role_command(args):
 
     if backend.change_role(args.username, new_role, performed_by="cli"):
         print(f"✅ Role for '{args.username}' changed to {new_role.name}")
+        _warn_if_sessions_not_revoked(backend)
         return 0
     else:
         print(f"❌ User '{args.username}' not found")
