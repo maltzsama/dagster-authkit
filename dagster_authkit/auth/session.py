@@ -174,6 +174,12 @@ class _SessionVersionLookup:
             )
             return None
         with self._version_lock:
+            cached = self._version_cache.get(username)
+            fresh = cached is not None and (time.time() - cached[1]) < self._VERSION_CACHE_TTL
+            if fresh and cached[0] > db_version:
+                # A slower read that started before a bump finished after a
+                # newer read: keep the newer version (versions only grow).
+                return cached[0]
             self._version_cache[username] = (db_version, time.time())
         return db_version
 

@@ -493,6 +493,23 @@ class TestRedisBackendSessionVersion:
         token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 2})
         assert backend.validate(token)["username"] == "alice"
 
+    def test_slow_read_does_not_restore_older_version(self, backend, db):
+        """A DB read that started before a bump and finishes after a newer
+        read must not put the older version back into the cache."""
+        overtaken = []
+
+        def slow_then_fast(username):
+            if not overtaken:
+                overtaken.append(True)
+                db["alice"] = 2  # bump lands while this read is in flight
+                backend._db_version("alice", token_version=2)  # newer read caches 2
+                return 1  # value this slow read saw before the bump
+            return db[username]
+
+        backend._version_getter = slow_then_fast
+        assert backend._db_version("alice") == 2
+        assert backend._version_cache["alice"][0] == 2
+
     def test_without_sql_backend_sessions_are_stored_unchanged(self, monkeypatch):
         import sys
         from unittest.mock import MagicMock

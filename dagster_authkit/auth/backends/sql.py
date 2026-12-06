@@ -247,9 +247,11 @@ class PeeweeAuthBackend(AuthBackend):
     def _revoke_stored_sessions(username: str) -> bool:
         """Drop the user's sessions from a stateful session store (Redis).
 
-        Redis sessions are not tied to session_version, so the bump alone would
-        leave them valid until they expire. Cookie sessions in DB-backed mode
-        need nothing here: they are invalidated by the bump itself.
+        Redis sessions carrying a session_version are also rejected by the
+        bump, but only after the version cache expires, and sessions created
+        before versions were stored are not checked at all; deleting them
+        here ends them right away. Cookie sessions in DB-backed mode need
+        nothing here: they are invalidated by the bump itself.
 
         Best-effort: the credential/role change is already committed, so a
         session store failure is logged instead of raised.
