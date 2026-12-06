@@ -100,3 +100,17 @@ class TestRedisSessionRevocation:
 
         fresh = redis_sessions.create({"username": "alice", "role": "VIEWER"})
         assert redis_sessions.validate(fresh)["username"] == "alice"
+
+    def test_session_of_login_racing_the_change_is_rejected(
+        self, backend, redis_sessions, operation, monkeypatch
+    ):
+        """A login that verified the credentials before the change but
+        registers its session after revoke_all must not stay signed in."""
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
+        user = backend.authenticate("alice", "pass")
+        assert user is not None
+
+        operation(backend)
+        token = redis_sessions.create(user.to_dict())
+
+        assert redis_sessions.validate(token) is None

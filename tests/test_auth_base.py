@@ -311,3 +311,17 @@ class TestAuthBackendABC:
             backend.list_users()
         with pytest.raises(NotImplementedError):
             backend.change_role("test", Role.ADMIN)
+
+
+class TestAuthUserSessionVersion:
+    """session_version is optional and only travels when a backend sets it."""
+
+    def test_to_dict_omits_missing_version(self):
+        assert "session_version" not in AuthUser("u", Role.VIEWER).to_dict()
+
+    def test_to_dict_and_from_dict_keep_version(self):
+        user = AuthUser.from_dict(AuthUser("u", Role.VIEWER, session_version=3).to_dict())
+        assert user.session_version == 3
+
+    def test_equality_ignores_version(self):
+        assert AuthUser("u", Role.VIEWER, session_version=3) == AuthUser("u", Role.VIEWER)

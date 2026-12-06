@@ -6,7 +6,7 @@ Includes Role hierarchy, AuthUser dataclass, and audit helpers.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Dict, List, Optional, Set
 
@@ -237,12 +237,17 @@ class AuthUser:
         role: Role level (VIEWER/LAUNCHER/EDITOR/ADMIN)
         email: Email address (optional)
         full_name: Display name (optional)
+        session_version: The user's ``session_version`` read together with the
+            credentials (SQL backend only, ``None`` otherwise). Sessions keep it
+            so a credential change that lands while the login is in flight
+            still invalidates the session the login creates.
     """
 
     username: str
     role: Role
     email: str = ""
     full_name: str = ""
+    session_version: Optional[int] = field(default=None, compare=False)
 
     def can(self, required_role: Role) -> bool:
         """
@@ -275,14 +280,18 @@ class AuthUser:
         and string formats for backward compatibility with existing sessions.
 
         Returns:
-            Dict with username, role, email, full_name
+            Dict with username, role, email, full_name, plus session_version
+            when the backend provided one
         """
-        return {
+        data: Dict[str, Any] = {
             "username": self.username,
             "role": self.role.value,
             "email": self.email,
             "full_name": self.full_name,
         }
+        if self.session_version is not None:
+            data["session_version"] = self.session_version
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AuthUser":
@@ -302,6 +311,7 @@ class AuthUser:
             role=resolved_role,
             email=data.get("email", ""),
             full_name=data.get("full_name", ""),
+            session_version=data.get("session_version"),
         )
 
 

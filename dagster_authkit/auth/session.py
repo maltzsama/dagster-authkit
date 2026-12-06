@@ -80,7 +80,94 @@ class SessionBackend(ABC):
         ...
 
 
-class RedisBackend(SessionBackend):
+class _SessionVersionLookup:
+    """
+    DB-backed ``session_version`` lookup shared by the session backends.
+
+    Every account change that must end the user's sessions (password, role,
+    deactivation) bumps ``users.session_version``. A session stores the
+    version it was issued for under ``_v`` and is rejected once the DB holds
+    a different one. Lookups are cached for ``_VERSION_CACHE_TTL`` seconds
+    per process; a DB error rejects the session (fail-closed).
+
+    Only the SQL auth backend has the column. With any other backend no
+    getter is resolved and callers skip the check.
+    """
+
+    _VERSION_CACHE_TTL = 10.0  # seconds
+
+    def _init_version_lookup(self) -> None:
+        self._version_cache: Dict[str, tuple] = {}
+        self._version_lock = threading.Lock()
+        self._version_getter: Optional[Callable] = None
+        self._version_getter_resolved: bool = False
+
+    def _log_no_db_versioning(self, auth_backend: str) -> None:
+        """Called once when the auth backend has no session_version column."""
+
+    def _resolve_version_getter(self) -> None:
+        """Lazily build a DB-backed session version getter based on config.
+
+        No DB probing is done here — the decision is purely config-based.
+        Runtime DB errors are handled fail-closed by _db_version().
+        """
+        if self._version_getter_resolved:
+            return
+        self._version_getter_resolved = True
+
+        from dagster_authkit.utils.config import config
+
+        if config.AUTH_BACKEND not in ("sql", "sqlite"):
+            self._log_no_db_versioning(config.AUTH_BACKEND)
+            return
+
+        name = type(self).__name__
+        try:
+            from dagster_authkit.auth.backends.sql import PeeweeAuthBackend
+
+            self._version_getter = PeeweeAuthBackend.get_session_version
+            logger.info(f"{name}: DB-backed session version enabled")
+        except ImportError as e:
+            logger.error(
+                f"{name}: Failed to import SQL backend for version getter: {e}. "
+                "Sessions are not checked against the DB session version.",
+                exc_info=True,
+            )
+
+    def _db_version(self, username: str, token_version: Any = None) -> Optional[int]:
+        """Current session_version of ``username`` from the DB (TTL-cached).
+
+        A ``token_version`` newer than the cached value means the version was
+        bumped after the cache entry was filled (e.g. the user logged in
+        again with the new password on another pod): the cache is bypassed
+        so a valid new session is not rejected until the entry expires.
+
+        Returns None when the DB call fails — callers must reject the session.
+        Requires a resolved getter.
+        """
+        now = time.time()
+        with self._version_lock:
+            cached = self._version_cache.get(username)
+        if cached is not None and (now - cached[1]) < self._VERSION_CACHE_TTL:
+            newer_token = isinstance(token_version, int) and token_version > cached[0]
+            if not newer_token:
+                return cached[0]
+
+        try:
+            db_version = self._version_getter(username)
+        except Exception as e:
+            logger.error(
+                f"DB unavailable for session version of '{username}': {e}. "
+                "Rejecting session (fail-closed).",
+                exc_info=True,
+            )
+            return None
+        with self._version_lock:
+            self._version_cache[username] = (db_version, time.time())
+        return db_version
+
+
+class RedisBackend(_SessionVersionLookup, SessionBackend):
     """
     Redis-based session storage (stateful, multi-pod safe).
 
@@ -90,6 +177,13 @@ class RedisBackend(SessionBackend):
     Socket timeouts are finite so that an unresponsive Redis fails a call
     instead of blocking it forever. Query parameters in ``redis_url``
     (e.g. ``?socket_timeout=10``) take precedence over these defaults.
+
+    With the SQL auth backend each session also stores the user's
+    ``session_version`` and ``validate()`` compares it with the DB (see
+    ``_SessionVersionLookup``). ``revoke_all`` deletes the sessions it can
+    see in the index; the version check rejects the ones it cannot, such as
+    a session created by a login that verified the old password just before
+    the change.
 
     Args:
         redis_url: Redis connection URL (``redis://`` or ``rediss://``).
@@ -110,17 +204,41 @@ class RedisBackend(SessionBackend):
             socket_timeout=self.SOCKET_TIMEOUT,
         )
         self.max_age = max_age
+        self._init_version_lookup()
 
     def create(self, user_data: Dict[str, Any]) -> str:
         token = secrets.token_urlsafe(32)
         username = user_data["username"]
-        self.client.setex(f"sess:{token}", self.max_age, json.dumps(user_data))
+        data = {k: v for k, v in user_data.items() if k != "session_version"}
+        self._resolve_version_getter()
+        if self._version_getter is not None:
+            # Prefer the version read together with the credentials; it is
+            # older than the DB value if the account changed meanwhile.
+            version = user_data.get("session_version")
+            if version is None:
+                version = self._db_version(username)
+            if version is not None:
+                data["_v"] = version
+        self.client.setex(f"sess:{token}", self.max_age, json.dumps(data))
         self.client.sadd(f"user_sess:{username}", token)
         return token
 
     def validate(self, token: str) -> Optional[Dict[str, Any]]:
-        data = self.client.get(f"sess:{token}")
-        return json.loads(data) if data else None
+        raw = self.client.get(f"sess:{token}")
+        if not raw:
+            return None
+        data = json.loads(raw)
+
+        self._resolve_version_getter()
+        token_version = data.get("_v")
+        # Sessions without a version (created before the upgrade, or while
+        # the DB was down) skip the check; revoke_all still reaches them
+        # through the index.
+        if self._version_getter is not None and token_version is not None:
+            current_version = self._db_version(data.get("username", ""), token_version)
+            if current_version is None or token_version != current_version:
+                return None
+        return data
 
     def revoke(self, token: str) -> bool:
         key = f"sess:{token}"
@@ -151,7 +269,7 @@ class RedisBackend(SessionBackend):
         return deleted
 
 
-class CookieBackend(SessionBackend):
+class CookieBackend(_SessionVersionLookup, SessionBackend):
     """
     Stateless signed-cookie sessions with optional DB-backed versioning.
 
@@ -166,7 +284,6 @@ class CookieBackend(SessionBackend):
         max_age:    Session TTL in seconds.
     """
 
-    _VERSION_CACHE_TTL = 10.0  # seconds
     _MAX_REVOKED = 10_000  # hard cap to prevent OOM from adversarial revocations
 
     def __init__(self, secret_key: str, max_age: int):
@@ -174,47 +291,17 @@ class CookieBackend(SessionBackend):
         self.max_age = max_age
         self._versions: Dict[str, int] = {}
         self._revoked: Dict[str, float] = {}
-        self._version_cache: Dict[str, tuple] = {}
         self._lock = threading.Lock()
-        self._version_getter: Optional[Callable] = None
-        self._version_getter_resolved: bool = False
+        self._init_version_lookup()
 
-    def _resolve_version_getter(self) -> None:
-        """Lazily build a DB-backed session version getter based on config.
+    def _log_no_db_versioning(self, auth_backend: str) -> None:
+        logger.warning(
+            f"CookieBackend: AUTH_BACKEND={auth_backend} does not "
+            "support DB-backed session versioning. "
+            "Session revocation is single-pod only."
+        )
 
-        No DB probing is done here — the decision is purely config-based.
-        Runtime DB errors are handled fail-closed by _current_version().
-        """
-        if self._version_getter_resolved:
-            return
-        self._version_getter_resolved = True
-
-        from dagster_authkit.utils.config import config
-
-        if config.AUTH_BACKEND not in ("sql", "sqlite"):
-            logger.warning(
-                f"CookieBackend: AUTH_BACKEND={config.AUTH_BACKEND} does not "
-                "support DB-backed session versioning. "
-                "Session revocation is single-pod only."
-            )
-            return
-
-        try:
-            from dagster_authkit.auth.backends.sql import PeeweeAuthBackend
-
-            self._version_getter = PeeweeAuthBackend.get_session_version
-            logger.info(
-                "CookieBackend: DB-backed session version enabled "
-                "(multi-pod safe for revoke_all; individual logout is best-effort)"
-            )
-        except ImportError as e:
-            logger.error(
-                f"CookieBackend: Failed to import SQL backend for version getter: {e}. "
-                "Session revocation will be single-pod only.",
-                exc_info=True,
-            )
-
-    def _current_version(self, username: str) -> Optional[int]:
+    def _current_version(self, username: str, token_version: Any = None) -> Optional[int]:
         """Get the current session version for a user.
 
         Uses DB (with TTL cache) when version_getter is available.
@@ -226,36 +313,24 @@ class CookieBackend(SessionBackend):
         self._resolve_version_getter()
 
         if self._version_getter is not None:
-            now = time.time()
-            with self._lock:
-                cached = self._version_cache.get(username)
-                if cached is not None and (now - cached[1]) < self._VERSION_CACHE_TTL:
-                    return cached[0]
-
-            try:
-                db_version = self._version_getter(username)
-                with self._lock:
-                    self._version_cache[username] = (db_version, time.time())
-                return db_version
-            except Exception as e:
-                logger.error(
-                    f"DB unavailable for session version of '{username}': {e}. "
-                    "Rejecting session (fail-closed).",
-                    exc_info=True,
-                )
-                return None
+            return self._db_version(username, token_version)
 
         return self._versions.get(username, 1)
 
     def create(self, user_data: Dict[str, Any]) -> str:
         username = user_data["username"]
-        v = self._current_version(username)
+        data = {k: v for k, v in user_data.items() if k != "session_version"}
+        v = user_data.get("session_version")
+        self._resolve_version_getter()
+        if v is None or self._version_getter is None:
+            # The in-memory counter is the only source without the SQL backend.
+            v = self._current_version(username)
         if v is None:
             # DB unavailable — issue a cookie with in-memory version.
             # It will be rejected on validate() until the DB recovers,
             # but at least the login succeeds and the user sees a clear error.
             v = self._versions.get(username, 1)
-        return self.serializer.dumps({**user_data, "_v": v})
+        return self.serializer.dumps({**data, "_v": v})
 
     def validate(self, token: str) -> Optional[Dict[str, Any]]:
         try:
@@ -264,7 +339,7 @@ class CookieBackend(SessionBackend):
             if not username:
                 return None
 
-            current_version = self._current_version(username)
+            current_version = self._current_version(username, data.get("_v"))
             if current_version is None:
                 return None
             if data.get("_v") != current_version:

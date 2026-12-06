@@ -128,6 +128,10 @@ class PeeweeAuthBackend(AuthBackend):
                         "role": user_obj.role_value,  # Int handled by AuthUser logic
                         "email": user_obj.email or "",
                         "full_name": user_obj.full_name or "",
+                        # Read in the same SELECT as the password hash: a
+                        # change committed after it bumps the version past
+                        # this value, so the new session is rejected.
+                        "session_version": user_obj.session_version,
                     }
                 )
         except DoesNotExist:

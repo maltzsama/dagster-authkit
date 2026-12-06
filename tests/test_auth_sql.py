@@ -186,6 +186,14 @@ class TestPeeweeAuthBackendAuthentication:
         """Nonexistent user should return None."""
         assert backend.authenticate("ghost", "pass") is None
 
+    def test_authenticate_returns_session_version(self, backend):
+        """The version is read with the credentials so sessions can carry it."""
+        backend.add_user("versionuser", "pass", Role.VIEWER)
+        backend.change_role("versionuser", Role.EDITOR)  # bumps 1 -> 2
+        user = backend.authenticate("versionuser", "pass")
+        assert user.session_version == 2
+        assert user.to_dict()["session_version"] == 2
+
     def test_authenticate_updates_last_login(self, backend):
         """Successful authentication should update last_login timestamp."""
         backend.add_user("loginuser", "pass", Role.VIEWER)
