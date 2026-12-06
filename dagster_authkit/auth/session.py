@@ -123,9 +123,20 @@ class _SessionVersionLookup:
 
         name = type(self).__name__
         try:
-            from dagster_authkit.auth.backends.sql import PeeweeAuthBackend
+            from dagster_authkit.auth.backends.sql import PeeweeAuthBackend, UserTable
 
-            self._version_getter = PeeweeAuthBackend.get_session_version
+            def get_version(username: str) -> int:
+                # The users table is bound to the DB when the SQL backend is
+                # first created (login, health check). A request carrying a
+                # session can come first after a restart; set the backend up
+                # here instead of rejecting every session until then.
+                if UserTable._meta.database is None:
+                    from dagster_authkit.core.registry import get_backend
+
+                    get_backend(config.AUTH_BACKEND, config.__dict__)
+                return PeeweeAuthBackend.get_session_version(username)
+
+            self._version_getter = get_version
             logger.info(f"{name}: DB-backed session version enabled")
         except ImportError as e:
             logger.error(

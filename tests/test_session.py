@@ -559,3 +559,34 @@ class TestLoginRacingAccountChange:
 
         backend._version_cache.clear()  # cache TTL elapsed
         assert sessions.validate(token) is None
+
+    @pytest.mark.parametrize("session_backend", ["redis", "cookie"])
+    def test_sessions_survive_a_restart_before_the_first_login(
+        self, sql_backend, redis_backend, monkeypatch, session_backend
+    ):
+        """After a restart the users table is unbound until the SQL backend is
+        created; the version lookup must set it up instead of rejecting every
+        session until someone logs in."""
+        from dagster_authkit.auth.backends.sql import UserTable
+        from dagster_authkit.auth.session import RedisBackend
+
+        def make():  # a new process; Redis sessions live in the shared store
+            if session_backend == "redis":
+                return RedisBackend(redis_url="redis://localhost:6379/0", max_age=3600)
+            return CookieBackend(secret_key="test-key", max_age=3600)
+
+        token = make().create(sql_backend.authenticate("alice", "old-secret").to_dict())
+
+        bound = UserTable._meta.database
+        monkeypatch.setattr(UserTable._meta, "database", None)  # fresh process
+        set_up = []
+
+        def fake_get_backend(name, config):
+            set_up.append(name)
+            UserTable._meta.database = bound
+
+        monkeypatch.setattr("dagster_authkit.core.registry.get_backend", fake_get_backend)
+        restarted = make()
+
+        assert restarted.validate(token)["username"] == "alice"
+        assert set_up == ["sql"]
