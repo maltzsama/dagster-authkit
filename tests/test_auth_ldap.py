@@ -114,6 +114,40 @@ class TestInit:
         assert backend.use_tls is True
         assert backend.ca_cert == "/etc/ldap/ca.pem"
 
+    def test_tls_valid_names_passed_to_tls(self, fake_ldap3):
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_USE_TLS="true",
+            DAGSTER_AUTH_LDAP_CA_CERT="/etc/ldap/ca.pem",
+            DAGSTER_AUTH_LDAP_TLS_VALID_NAMES=" dc04.example.com, dc05.example.com ,",
+        )
+        assert backend.tls_valid_names == ["dc04.example.com", "dc05.example.com"]
+        kwargs = fake_ldap3["tls_cls"].call_args.kwargs
+        assert kwargs["valid_names"] == ["dc04.example.com", "dc05.example.com"]
+
+    def test_tls_valid_names_rejects_wildcard(self, fake_ldap3):
+        """ldap3 treats "*" in valid_names as disabling hostname verification entirely,
+        not as an additional expected hostname, so it must be rejected here."""
+        with pytest.raises(ValueError, match="TLS_VALID_NAMES.*must not contain"):
+            make_backend(
+                DAGSTER_AUTH_LDAP_USE_TLS="true",
+                DAGSTER_AUTH_LDAP_CA_CERT="/etc/ldap/ca.pem",
+                DAGSTER_AUTH_LDAP_TLS_VALID_NAMES="dc04.example.com, *",
+            )
+
+    def test_no_tls_v1_3_disables_tls13(self, fake_ldap3):
+        import ssl
+
+        make_backend(
+            DAGSTER_AUTH_LDAP_USE_TLS="true",
+            DAGSTER_AUTH_LDAP_CA_CERT="/etc/ldap/ca.pem",
+            DAGSTER_AUTH_LDAP_NO_TLS_V1_3="true",
+        )
+        assert fake_ldap3["tls_cls"].call_args.kwargs["ssl_options"] == [ssl.OP_NO_TLSv1_3]
+
+    def test_tls_v1_3_allowed_by_default(self, fake_ldap3):
+        make_backend(DAGSTER_AUTH_LDAP_USE_TLS="true", DAGSTER_AUTH_LDAP_CA_CERT="/x.pem")
+        assert fake_ldap3["tls_cls"].call_args.kwargs["ssl_options"] == []
+
     def test_tls_without_ca_cert(self, caplog):
         import logging
         caplog.set_level(logging.WARNING)

@@ -53,6 +53,17 @@ installs need:
 | `persistence.enabled` | `true` | PVC for `/data`. An `emptyDir` when disabled. |
 | `ingress.enabled` | `false` | Expose the webserver through an Ingress. |
 
+### LDAP TLS options
+
+```yaml
+authkit:
+  ldap:
+    useTLS: true
+    caCert: /etc/ssl/certs/ca-certificates.crt   # must exist in the image
+    tlsValidNames: ""   # extra expected certificate hostnames, e.g. when going through a proxy ("*" is rejected)
+    noTLSv13: false     # opt-in workaround to disable TLS 1.3 after a confirmed handshake failure
+```
+
 ### Secrets
 
 The chart-managed Secret holds `secretKey`, `adminPassword`, `databaseUrl`,
