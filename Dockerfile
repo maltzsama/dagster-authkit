@@ -42,7 +42,6 @@ RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin authkit
 # /data is the conventional mount point for the SQLite user database.
 ENV DAGSTER_HOME=/opt/dagster/dagster_home
 RUN mkdir -p $DAGSTER_HOME /data && chown -R authkit:authkit /app /opt/dagster /data
-COPY --chown=authkit:authkit dagster.yml $DAGSTER_HOME/
 
 # Numeric so Kubernetes can verify runAsNonRoot.
 USER 1000
