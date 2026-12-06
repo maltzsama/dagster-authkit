@@ -114,9 +114,13 @@ class PeeweeAuthBackend(AuthBackend):
             )
 
             if SecurityHardening.verify_password(password, user_obj.password_hash):
-                # Update last login timestamp
-                user_obj.last_login = datetime.now(timezone.utc)
-                user_obj.save()
+                # Write only last_login. user_obj.save() would write back the
+                # whole row as read above, undoing a password, role or
+                # deactivation change (and its session_version bump) made
+                # while the password was being verified.
+                UserTable.update(last_login=datetime.now(timezone.utc)).where(
+                    UserTable.username == user_obj.username
+                ).execute()
 
                 return AuthUser.from_dict(
                     {

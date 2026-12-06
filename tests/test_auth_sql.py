@@ -14,6 +14,7 @@ import pytest
 
 from dagster_authkit.auth.backends.base import Role
 from dagster_authkit.auth.backends.sql import PeeweeAuthBackend, UserTable
+from dagster_authkit.auth.security import SecurityHardening
 
 
 @pytest.fixture
@@ -193,6 +194,50 @@ class TestPeeweeAuthBackendAuthentication:
         backend.authenticate("loginuser", "pass")
         user_after = UserTable.get(UserTable.username == "loginuser")
         assert user_after.last_login is not None
+
+    @pytest.mark.parametrize(
+        "change, survived",
+        [
+            (
+                lambda be: be.change_password("raceuser", "new-secret", performed_by="admin"),
+                lambda row: SecurityHardening.verify_password("new-secret", row.password_hash),
+            ),
+            (
+                lambda be: be.change_role("raceuser", Role.ADMIN, performed_by="admin"),
+                lambda row: row.role_value == Role.ADMIN.value,
+            ),
+            (
+                lambda be: be.delete_user("raceuser", performed_by="admin"),
+                lambda row: row.is_active is False,
+            ),
+        ],
+        ids=["change_password", "change_role", "delete_user"],
+    )
+    def test_login_does_not_undo_concurrent_account_change(
+        self, backend, monkeypatch, change, survived
+    ):
+        """An account change made while a login request is still verifying the
+        password must survive the login: recording last_login must not write
+        back the user row as it was read before the change."""
+        backend.add_user("raceuser", "secret", Role.VIEWER)
+        version_before = UserTable.get(UserTable.username == "raceuser").session_version
+
+        real_verify = SecurityHardening.verify_password
+
+        def verify_then_change(password, password_hash):
+            result = real_verify(password, password_hash)
+            # The admin acts between the login's SELECT and its write.
+            monkeypatch.setattr(SecurityHardening, "verify_password", real_verify)
+            change(backend)
+            return result
+
+        monkeypatch.setattr(SecurityHardening, "verify_password", verify_then_change)
+        backend.authenticate("raceuser", "secret")
+
+        row = UserTable.get(UserTable.username == "raceuser")
+        assert survived(row)
+        assert row.session_version == version_before + 1
+        assert row.last_login is not None
 
 
 class TestStoredSessionRevocation:
