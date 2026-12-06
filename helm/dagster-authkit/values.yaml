@@ -139,6 +139,11 @@ authkit:
     unknownMutationRole: ADMIN
     restWriteRole: EDITOR
 
+  # --- Run attribution (opt-in): tag runs and backfills with the launching user ---
+  runTags:
+    enabled: false
+    userKey: authkit/user
+
   # --- LDAP (when backend=ldap) ---
   ldap:
     server: ""
