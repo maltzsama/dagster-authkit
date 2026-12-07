@@ -440,6 +440,14 @@ class LDAPAuthBackend(AuthBackend):
         boundary, letting a crafted DN in one container collide with an unrelated, mapped
         DN in the same container (a role-escalation risk). Non-special escaped characters
         are still unescaped to their literal value.
+
+        Space is the one DN-special where this is position-sensitive: RFC 4514 only
+        requires escaping a *leading or trailing* space in a value (an unescaped one
+        there is insignificant separator padding, already stripped above); an escaped
+        space in the *interior* of a value is semantically identical to a literal one
+        and must normalise the same way, e.g. ``CN=Ops\\20East`` == ``CN=Ops East``. A
+        leading/trailing escaped space, by contrast, must stay in the canonical escaped
+        form so it isn't confused with (and stripped as) ordinary separator padding.
         """
         s = str(dn).strip()
         out: List[str] = []
@@ -447,6 +455,26 @@ class LDAPAuthBackend(AuthBackend):
         n = len(s)
         hexdigits = "0123456789abcdefABCDEF"
         specials = LDAPAuthBackend._DN_SPECIALS
+        # False exactly at the start of a component (right after a separator, or at
+        # the very start of the DN): used to tell a leading escaped space apart from
+        # one in the interior of the value.
+        component_has_content = False
+
+        def _only_padding_ahead(j: int) -> bool:
+            """True if, from index j, nothing but whitespace remains before the next
+            unescaped separator (or the end of the DN) -- i.e. a space right before
+            position j is trailing padding, not interior content. Conservatively
+            treats a following backslash (another escape) as padding too, rather
+            than trying to look past it."""
+            while j < n:
+                c = s[j]
+                if c in ",=" or c == "\\":
+                    return True
+                if not c.isspace():
+                    return False
+                j += 1
+            return True
+
         while i < n:
             ch = s[i]
             if ch == "\\" and i + 1 < n:
@@ -455,27 +483,35 @@ class LDAPAuthBackend(AuthBackend):
                     # left as-is rather than mis-decoded).
                     code = int(s[i + 1 : i + 3], 16)
                     literal = chr(code) if code < 128 else None
-                    if literal is None:
-                        out.append(s[i : i + 3])
-                    elif literal in specials:
-                        out.append("\\%02x" % code)
-                    else:
-                        out.append(literal)
-                    i += 3
+                    escape_len = 3
                 else:
                     # \<char> -> canonical escaped token for DN-specials, literal
                     # char (backslash dropped) otherwise.
                     literal = s[i + 1]
-                    out.append(("\\%02x" % ord(literal)) if literal in specials else literal)
-                    i += 2
+                    escape_len = 2
+                if literal is None:
+                    out.append(s[i : i + escape_len])
+                elif literal == " " and component_has_content and not _only_padding_ahead(i + escape_len):
+                    out.append(literal)  # genuinely interior: matches a literal space
+                    component_has_content = True
+                elif literal in specials:
+                    out.append("\\%02x" % ord(literal))
+                    component_has_content = True
+                else:
+                    out.append(literal)
+                    component_has_content = True
+                i += escape_len
             elif ch in ",=":
                 while out and out[-1].isspace():
                     out.pop()
                 out.append(ch)
+                component_has_content = False
                 i += 1
                 while i < n and s[i].isspace():
                     i += 1
             else:
+                if not ch.isspace():
+                    component_has_content = True
                 out.append(ch)
                 i += 1
         return "".join(out).lower()

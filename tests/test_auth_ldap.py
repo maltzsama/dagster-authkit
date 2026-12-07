@@ -950,6 +950,18 @@ class TestExplicitGroups:
         different_dn = "CN=Ops,East,OU=Groups,DC=example,DC=com"
         assert backend._determine_role(USER_DN, {"memberOf": [different_dn]}) == Role.VIEWER
 
+    def test_interior_escaped_space_matches_a_literal_interior_space(self):
+        """RFC 4514 never requires escaping an *interior* space, so an escaped one
+        there (hex or literal backslash form) must normalise the same as a plain
+        literal space in the same position -- unlike a leading/trailing escaped
+        space, which must stay distinguishable from separator padding."""
+        hex_escaped = r"CN=Ops\20East,OU=Groups,DC=example,DC=com"
+        literal_escaped = r"CN=Ops\ East,OU=Groups,DC=example,DC=com"
+        plain = "CN=Ops East,OU=Groups,DC=example,DC=com"
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=plain)
+        assert backend._determine_role(USER_DN, {"memberOf": [hex_escaped]}) == Role.ADMIN
+        assert backend._determine_role(USER_DN, {"memberOf": [literal_escaped]}) == Role.ADMIN
+
     def test_escaped_comma_without_a_space_is_distinct_from_a_real_separator(self):
         """Regression test: an escaped comma with no following space (e.g. serialised by
         some directories/clients as ``CN=a\\,OU=b,DC=x``) must not normalise to the same
