@@ -186,6 +186,68 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 
 ---
 
+## 🔒 LDAP TLS options
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_LDAP_USE_TLS` | `false` | Use LDAPS. |
+| `DAGSTER_AUTH_LDAP_CA_CERT` | – | CA bundle used to verify the server certificate. Without it the certificate is **not** verified (a warning is logged). |
+| `DAGSTER_AUTH_LDAP_TLS_VALID_NAMES` | – | Comma-separated *exact* certificate identities (hostnames) to accept in the server certificate, in addition to the host in `LDAP_SERVER`. Use this when connecting through a TCP proxy or a Kubernetes service name that the directory's certificate does not contain. These are expected hostnames, not a way to disable hostname verification — `*` is rejected, since ldap3 treats it as a wildcard that bypasses verification entirely. Only applies when `CA_CERT` is set. |
+| `DAGSTER_AUTH_LDAP_NO_TLS_V1_3` | `false` | Opt-in compatibility workaround for confirmed TLS 1.3 handshake failures: set to `true` to disable TLS 1.3 specifically. Only enable it if you've confirmed the handshake fails with TLS 1.3 and succeeds once it's disabled — `SSL: UNEXPECTED_EOF_WHILE_READING` is one possible symptom but is not specific to TLS 1.3. The remaining allowed protocol policy still comes from the underlying SSL context/runtime, not from this flag. |
+
+---
+
+## 🏷️ Run attribution
+
+Opt-in. When enabled, runs and backfills launched through the UI or the GraphQL API via one of
+the mutations below are tagged with the logged-in user, e.g. `authkit/user=jdoe`, so you can see
+who launched a run in its tags and filter runs by tag.
+
+This is attribution for launches covered by AuthKit, not a complete or immutable audit trail:
+coverage is limited to the mutations listed below, a tag is a mutable run attribute that anyone
+with run-edit access could change afterwards, and runs started by schedules or sensors have no
+AuthKit user to attribute (see Limitations).
+
+| Variable | Default | |
+|----------|---------|--|
+| `DAGSTER_AUTH_RUN_TAGS_ENABLED` | `false` | Set to `true` to turn attribution on |
+| `DAGSTER_AUTH_RUN_TAG_USER_KEY` | `authkit/user` | Tag key. Kept outside the `dagster/` namespace Dagster reserves for its own tags |
+
+This works with every backend, not only LDAP.
+
+**How it works.** The middleware already parses every `POST /graphql` body for RBAC. For the mutations that create runs, it adds the tag to the request before Dagster sees it. It uses only the public GraphQL schema, so nothing inside Dagster is patched. These mutations are covered:
+
+| Mutation | Where the tag goes |
+|----------|-------------------|
+| `launchRun`, `launchPipelineExecution` | `executionParams.executionMetadata.tags` |
+| `launchMultipleRuns` | each entry of `executionParamsList` |
+| `launchRunReexecution`, `launchPipelineReexecution` | `executionParams…tags` or `reexecutionParams.extraTags` |
+| `launchPartitionBackfill` | `backfillParams.tags` |
+
+Arguments given inline in the query, through `variables`, or mixed, are all handled, as are fragments, aliases and variable defaults.
+
+**Security properties**
+- A tag with the same key sent by the client is removed first, so users cannot attribute a run to somebody else.
+- If a launch request cannot be tagged safely (unexpected shape), it is rejected with `400` instead of letting an unattributed run through.
+- RBAC is checked before tagging, so a user without launch permission is refused as before.
+- Dagster does not accept mutations over its WebSocket endpoint, so the HTTP path is the only one to cover.
+
+**Limitations.** This is attribution for the launches AuthKit covers, not a complete or
+immutable audit trail — treat it as a convenience for "who launched this", not as evidence
+that would hold up under tampering.
+- This only covers runs launched through AuthKit's middleware, i.e. `POST /graphql` requests
+  it authenticates and rewrites. Runs created directly via the Dagster Python API
+  (e.g. `instance.submit_run`, `job.execute_in_process`), by `dagster-daemon` schedules and
+  sensors, or through any other path that reaches Dagster without going through that
+  middleware have no AuthKit session to attribute, so they are not tagged.
+- Re-executing a backfill (`reexecutePartitionBackfill`) keeps the tags of the original backfill.
+- On re-execution the new user replaces the parent run's `authkit/user` tag because Dagster applies `extraTags` last. This was verified on Dagster 1.13; it relies on that ordering.
+- The tag is a mutable run attribute: anyone with run-edit access in Dagster can change or remove it after the fact, so don't rely on it where tamper-evidence matters.
+- The default tag key, `authkit/user`, is deliberately outside the `dagster/` namespace Dagster reserves for its own tags. If you override `DAGSTER_AUTH_RUN_TAG_USER_KEY` back into that namespace, you take on the risk of colliding with a current or future Dagster-owned tag.
+- Only tested against the Dagster versions in CI; if you run a Dagster version near the edges of the supported range (`dagster>=1.10.8,<2.0.0`), verify attribution still works after upgrading, since it depends on the shape of Dagster's GraphQL schema.
+
+---
+
 ## 🏢 LDAP / Active Directory roles
 
 With `DAGSTER_AUTH_BACKEND=ldap`, users authenticate with a bind as themselves and get a role from their group membership. There are two ways to map groups to roles.

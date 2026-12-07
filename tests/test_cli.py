@@ -188,6 +188,40 @@ class TestHandleUserManagement:
         assert "ADMIN" in captured.out
 
 
+class TestSessionRevocationReporting:
+    """The CLI must not claim sessions were revoked when the store failed."""
+
+    @pytest.fixture
+    def store(self, monkeypatch):
+        mock = MagicMock()
+        monkeypatch.setattr("dagster_authkit.auth.session.sessions", mock)
+        return mock
+
+    COMMANDS = {
+        "change-password": ["change-password", "alice", "--password", "newpass"],
+        "change-role": ["change-role", "alice", "VIEWER"],
+        "delete-user": ["delete-user", "alice", "--yes"],
+    }
+
+    def _run(self, argv, populated):
+        with patch.object(sys, "argv", ["dagster-authkit", *argv, "--db-path", populated]):
+            return cli_tools.handle_user_management()
+
+    def test_change_password_reports_revoked_sessions(self, capsys, populated, store):
+        assert self._run(self.COMMANDS["change-password"], populated) == 0
+        out = capsys.readouterr().out
+        assert "sessions for this user were revoked" in out
+        assert "Warning" not in out
+
+    @pytest.mark.parametrize("argv", COMMANDS.values(), ids=COMMANDS.keys())
+    def test_store_failure_is_reported(self, capsys, populated, store, argv):
+        store.revoke_all.side_effect = ConnectionError("redis down")
+        assert self._run(argv, populated) == 0
+        out = capsys.readouterr().out
+        assert "Could not revoke the user's active sessions" in out
+        assert "were revoked" not in out
+
+
 # ── Command functions directly ────────────────────────────────────────────
 
 

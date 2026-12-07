@@ -168,6 +168,21 @@
         "existingSecret": {
           "type": "string"
         },
+        "secretKey": {
+          "type": "string"
+        },
+        "adminPassword": {
+          "type": "string"
+        },
+        "metricsToken": {
+          "type": "string"
+        },
+        "databaseUrl": {
+          "type": "string"
+        },
+        "redisUrl": {
+          "type": "string"
+        },
         "sessionMaxAge": {
           "type": "integer",
           "minimum": 60
@@ -210,6 +225,12 @@
         "serviceToken": {
           "type": "object",
           "properties": {
+            "token": {
+              "type": "string"
+            },
+            "header": {
+              "type": "string"
+            },
             "role": {
               "enum": [
                 "VIEWER",
@@ -217,14 +238,38 @@
                 "EDITOR",
                 "ADMIN"
               ]
+            },
+            "user": {
+              "type": "string"
             }
           }
         },
         "proxy": {
           "type": "object",
           "properties": {
+            "trustedIPs": {
+              "type": "string"
+            },
             "trustAll": {
               "type": "boolean"
+            },
+            "userHeader": {
+              "type": "string"
+            },
+            "groupsHeader": {
+              "type": "string"
+            },
+            "emailHeader": {
+              "type": "string"
+            },
+            "nameHeader": {
+              "type": "string"
+            },
+            "groupPattern": {
+              "type": "string"
+            },
+            "logoutUrl": {
+              "type": "string"
             }
           }
         },
@@ -249,10 +294,51 @@
             }
           }
         },
+        "runTags": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "userKey": {
+              "type": "string"
+            }
+          }
+        },
         "ldap": {
           "type": "object",
           "properties": {
+            "server": {
+              "type": "string"
+            },
+            "baseDN": {
+              "type": "string"
+            },
+            "bindDN": {
+              "type": "string"
+            },
+            "bindPassword": {
+              "type": "string"
+            },
+            "userFilter": {
+              "type": "string"
+            },
             "useTLS": {
+              "type": "boolean"
+            },
+            "caCert": {
+              "type": "string"
+            },
+            "roleAttribute": {
+              "type": "string"
+            },
+            "groupPattern": {
+              "type": "string"
+            },
+            "tlsValidNames": {
+              "type": "string"
+            },
+            "noTLSv13": {
               "type": "boolean"
             },
             "timeout": {
@@ -261,7 +347,27 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "backend": { "const": "proxy" },
+              "proxy": {
+                "properties": { "trustAll": { "const": false } }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "proxy": {
+                "required": ["trustedIPs"],
+                "properties": { "trustedIPs": { "minLength": 1 } }
+              }
+            }
+          }
+        }
+      ]
     },
     "dagster": {
       "type": "object",
@@ -307,6 +413,9 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "size": {
+          "type": "string"
         },
         "accessMode": {
           "enum": [

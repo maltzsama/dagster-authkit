@@ -60,6 +60,28 @@ class LDAPAuthBackend(AuthBackend):
         # TLS settings - string cast to prevent bool-proxy issues
         self.use_tls = str(config.get("DAGSTER_AUTH_LDAP_USE_TLS", "false")).lower() == "true"
         self.ca_cert = config.get("DAGSTER_AUTH_LDAP_CA_CERT")
+        # Opt-in workaround for confirmed TLS 1.3 handshake failures. Some LDAP front ends
+        # and domain-controller security agents drop the large TLS 1.3 ClientHello sent by
+        # recent OpenSSL versions; disabling TLS 1.3 here avoids that specific failure. The
+        # remaining allowed protocol policy still comes from the underlying SSL context /
+        # runtime, not from this flag.
+        self.no_tls_v1_3 = str(config.get("DAGSTER_AUTH_LDAP_NO_TLS_V1_3", "false")).lower() == "true"
+        # Extra certificate identities accepted for the server certificate (comma separated).
+        # Needed when connecting through a TCP proxy / k8s service whose name isn't in the DC
+        # certificate. These must be exact hostnames: ldap3 treats "*" in valid_names as a
+        # wildcard that bypasses hostname verification entirely rather than as an additional
+        # expected hostname, so it is rejected here to avoid silently weakening verification.
+        self.tls_valid_names = [
+            n.strip()
+            for n in str(config.get("DAGSTER_AUTH_LDAP_TLS_VALID_NAMES") or "").split(",")
+            if n.strip()
+        ]
+        if "*" in self.tls_valid_names:
+            raise ValueError(
+                "DAGSTER_AUTH_LDAP_TLS_VALID_NAMES must not contain '*': ldap3 treats '*' as "
+                "a wildcard that disables hostname verification entirely, not as an additional "
+                "expected hostname. List the exact certificate hostnames instead."
+            )
 
         # Role mapping strategy
         self.role_attribute = config.get("DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE")
@@ -123,14 +145,17 @@ class LDAPAuthBackend(AuthBackend):
             from ldap3 import Server, Tls
 
             tls_config = None
+            ssl_options = [ssl.OP_NO_TLSv1_3] if self.no_tls_v1_3 else []
             if self.use_tls:
                 if self.ca_cert:
                     tls_config = Tls(
                         validate=ssl.CERT_REQUIRED,
                         ca_certs_file=self.ca_cert,
+                        valid_names=self.tls_valid_names or None,
+                        ssl_options=ssl_options,
                     )
                 else:
-                    tls_config = Tls(validate=ssl.CERT_NONE)
+                    tls_config = Tls(validate=ssl.CERT_NONE, ssl_options=ssl_options)
                     logger.warning(
                         "LDAP TLS enabled without CA cert — connection is vulnerable to MITM. "
                         "Set DAGSTER_AUTH_LDAP_CA_CERT in production."

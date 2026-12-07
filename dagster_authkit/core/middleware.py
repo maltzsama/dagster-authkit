@@ -32,6 +32,7 @@ from dagster_authkit.auth.security import SecurityHardening
 from dagster_authkit.auth.session import sessions
 from dagster_authkit.core.graphql_analyzer import _SENTINEL_UNPARSEABLE, GraphQLMutationAnalyzer
 from dagster_authkit.core.registry import get_backend
+from dagster_authkit.core.run_tags import RunTagInjectionError, inject_user_run_tag, needs_run_tags
 from dagster_authkit.utils.audit import log_access_control, log_login_attempt
 from dagster_authkit.utils.config import config
 from dagster_authkit.utils.templates import render_403_page
@@ -217,6 +218,7 @@ class DagsterAuthMiddleware:
 
         # --- RBAC: GraphQL HTTP mutations ---
         downstream_receive = receive
+        new_content_length: Optional[int] = None
 
         if path == "/graphql" and method == "POST":
             body = await request.body()
@@ -235,6 +237,7 @@ class DagsterAuthMiddleware:
                 await response(scope, receive, send)
                 return
 
+            body_modified = False
             for g_item in queries:
                 query_str = g_item.get("query", "")
                 operation_name = g_item.get("operationName") or None
@@ -275,6 +278,31 @@ class DagsterAuthMiddleware:
                     if required_role:
                         track_rbac_decision(True, user.role.name)
 
+                # Run attribution: stamp the user on runs/backfills they launch.
+                if config.RUN_TAGS_ENABLED and needs_run_tags(mutation_names):
+                    try:
+                        if inject_user_run_tag(
+                            g_item,
+                            user.username,
+                            config.RUN_TAG_USER_KEY,
+                            operation_name=operation_name,
+                        ):
+                            body_modified = True
+                    except RunTagInjectionError as e:
+                        # Fail closed: never let an unattributed run through.
+                        logger.warning(f"Rejected launch from {user.username}: {e}")
+                        response = Response(
+                            content='{"errors":[{"message":"Unable to attribute run to user"}]}',
+                            status_code=400,
+                            media_type="application/json",
+                        )
+                        await response(scope, receive, send)
+                        return
+
+            if body_modified:
+                body = json.dumps(graphql_data).encode("utf-8")
+                new_content_length = len(body)
+
             # Rebuild receive with consumed body so downstream can read it
             async def _receive():
                 return {"type": "http.request", "body": body, "more_body": False}
@@ -300,6 +328,10 @@ class DagsterAuthMiddleware:
         # access via request.state.user works correctly in Starlette 1.3.1+,
         # where request.state returns scope["state"] directly.
         scope = dict(scope)
+        if new_content_length is not None:
+            scope["headers"] = [
+                (k, v) for k, v in scope.get("headers", []) if k.lower() != b"content-length"
+            ] + [(b"content-length", str(new_content_length).encode("ascii"))]
         existing_state = scope.get("state")
         if not isinstance(existing_state, State):
             new_state = State()
@@ -329,7 +361,7 @@ class DagsterAuthMiddleware:
     def _get_user_from_proxy(self, request: Request) -> Optional[AuthUser]:
         if not self.proxy_backend:
             return None
-        headers_dict = dict(request.headers)
+        headers_dict = self._proxy_auth_headers(request.headers.raw)
         user = self.proxy_backend.get_user_from_headers(headers_dict)
         if user:
             logger.debug(f"Proxy auth: {user.username} ({user.role.name})")
@@ -384,7 +416,7 @@ class DagsterAuthMiddleware:
     def _get_user_from_ws_scope(self, scope: Scope) -> Optional[AuthUser]:
         if not self.proxy_backend:
             return None
-        headers = self._scope_headers_to_dict(scope)
+        headers = self._proxy_auth_headers(scope.get("headers", []))
         return self.proxy_backend.get_user_from_headers(headers)
 
     def _get_authenticated_user_from_scope(self, scope: Scope) -> Optional[AuthUser]:
@@ -405,12 +437,53 @@ class DagsterAuthMiddleware:
             logger.error(f"User deserialization failed: {e}", exc_info=True)
             return None
 
+    def _proxy_auth_headers(self, raw_headers) -> dict:
+        """Headers dict for the proxy backend's get_user_from_headers.
+
+        Single-occurrence values merge comma-joined (RFC 9110 5.3), but the
+        groups header keeps its per-line values as a list: the backend must
+        parse each line separately, because commas are internal to LDAP DNs
+        and JSON arrays and must never be treated as line separators.
+        """
+        headers: dict = self._merge_duplicate_headers(raw_headers)
+        groups_header = (getattr(self.proxy_backend, "groups_header", "") or "").lower()
+        if groups_header:
+            lines = [
+                value.decode("latin-1")
+                for key, value in raw_headers
+                if key.decode("latin-1").lower() == groups_header
+            ]
+            if lines:
+                headers[groups_header] = lines
+        return headers
+
     @staticmethod
-    def _scope_headers_to_dict(scope: Scope) -> dict[str, str]:
-        result = {}
-        for key, value in scope.get("headers", []):
-            result[key.decode("latin-1").lower()] = value.decode("latin-1")
+    def _merge_duplicate_headers(raw_headers) -> dict[str, str]:
+        """Merge repeated header lines into one comma-joined value per name.
+
+        RFC 9110 section 5.3: field lines with the same name are semantically
+        equivalent to one line with the values in order, comma-separated.
+        Collapse-to-single-value (first or last, depending on the reader)
+        silently drops values — e.g. Teleport app access sends one
+        Remote-Groups line per user group, so only the first group survives.
+        """
+        result: dict[str, str] = {}
+        for key, value in raw_headers:
+            name = key.decode("latin-1").lower()
+            header_value = value.decode("latin-1")
+            if name in result:
+                # Cookie is the RFC 9110 5.3 exception: RFC 6265 has no
+                # comma-folding form, so repeated lines keep the first value.
+                if name == "cookie":
+                    continue
+                result[name] = f"{result[name]},{header_value}"
+            else:
+                result[name] = header_value
         return result
+
+    @classmethod
+    def _scope_headers_to_dict(cls, scope: Scope) -> dict[str, str]:
+        return cls._merge_duplicate_headers(scope.get("headers", []))
 
     @staticmethod
     def _parse_cookie_header(header: str) -> dict[str, str]:

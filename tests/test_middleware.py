@@ -1599,3 +1599,173 @@ class TestTracking:
             await middleware._handle_http(scope, receive, send_fn)
 
         assert sent_messages[0]["status"] == 403
+
+
+class TestDuplicateProxyHeaders:
+    """Repeated request headers must be merged, not collapsed.
+
+    Teleport app access forwards one header line per trait value, so a user in
+    three groups arrives with three repeated ``Remote-Groups`` lines. RFC 9110
+    (section 5.3) treats field lines with the same name as one comma-separated
+    value; reading headers into a plain dict keeps a single occurrence and makes
+    every group except one invisible to role mapping.
+    """
+
+    @pytest.fixture
+    def middleware(self):
+        from dagster_authkit.auth.backends.proxy import ProxyAuthBackend
+
+        async def app(scope, receive, send):
+            pass
+
+        mw = DagsterAuthMiddleware(app)
+        mw.proxy_backend = ProxyAuthBackend(
+            {
+                "DAGSTER_AUTH_PROXY_USER_HEADER": "Remote-User",
+                "DAGSTER_AUTH_PROXY_GROUPS_HEADER": "Remote-Groups",
+                "DAGSTER_AUTH_PROXY_EMAIL_HEADER": "Remote-Email",
+                "DAGSTER_AUTH_PROXY_NAME_HEADER": "Remote-Name",
+                "DAGSTER_AUTH_PROXY_GROUP_PATTERN": "dagster-{role}",
+            }
+        )
+        return mw
+
+    @staticmethod
+    def _proxy_request(groups):
+        from starlette.requests import Request
+
+        headers = [
+            (b"host", b"dagster.phft.team"),
+            (b"remote-user", b"red"),
+            (b"remote-email", b"red@phft.team"),
+        ]
+        headers += [(b"remote-groups", group.encode("latin-1")) for group in groups]
+        return Request({"type": "http", "headers": headers})
+
+    def test_repeated_remote_groups_headers_map_role(self, middleware):
+        """The admin group is the LAST of three repeated Remote-Groups lines.
+
+        Keeping only the first line (or the last) loses the admin group and
+        maps the user to the VIEWER default instead of ADMIN.
+        """
+        request = self._proxy_request(["mail-users", "teleport-admin", "dagster-admins"])
+        user = middleware._get_user_from_proxy(request)
+
+        assert user is not None, "proxy auth should succeed with repeated headers"
+        assert user.role == Role.ADMIN
+
+    def test_repeated_headers_role_independent_of_order(self, middleware):
+        """Order independence: with the admin group FIRST the role resolves.
+
+        Starlette's dict() keeps the first line, so this passes today; it pins
+        that the merge must not regress to a different single-occurrence rule
+        (e.g. last-wins) and must not reorder values.
+        """
+        request = self._proxy_request(["dagster-admins", "mail-users"])
+        user = middleware._get_user_from_proxy(request)
+
+        assert user is not None
+        assert user.role == Role.ADMIN
+
+    def test_scope_headers_to_dict_joins_duplicates(self):
+        """_scope_headers_to_dict joins repeated header lines with commas."""
+        scope = {
+            "type": "websocket",
+            "headers": [
+                (b"remote-groups", b"mail-users"),
+                (b"remote-groups", b"dagster-admins"),
+            ],
+        }
+
+        merged = DagsterAuthMiddleware._scope_headers_to_dict(scope)
+
+        assert merged["remote-groups"] == "mail-users,dagster-admins"
+
+    def test_scope_headers_to_dict_single_value_unchanged(self):
+        """Headers appearing once are not modified by the merge."""
+        scope = {
+            "type": "websocket",
+            "headers": [
+                (b"remote-user", b"red"),
+                (b"remote-groups", b"dagster-admins"),
+            ],
+        }
+
+        merged = DagsterAuthMiddleware._scope_headers_to_dict(scope)
+
+        assert merged["remote-user"] == "red"
+        assert merged["remote-groups"] == "dagster-admins"
+
+    def test_scope_headers_to_dict_keeps_first_cookie_line(self):
+        """Cookie is the folding exception: RFC 9110 section 5.3 excludes it.
+
+        RFC 6265 cookie syntax has no comma-folding form and
+        _parse_cookie_header splits on ';' only, so repeated Cookie lines
+        keep the first occurrence instead of being comma-joined.
+        """
+        scope = {
+            "type": "websocket",
+            "headers": [
+                (b"cookie", b"dagster_session=token-a"),
+                (b"cookie", b"other=token-b"),
+            ],
+        }
+
+        merged = DagsterAuthMiddleware._scope_headers_to_dict(scope)
+
+        assert merged["cookie"] == "dagster_session=token-a"
+
+    @pytest.fixture
+    def dn_middleware(self):
+        """Middleware whose backend maps full LDAP DNs (commas inside)."""
+        from dagster_authkit.auth.backends.proxy import ProxyAuthBackend
+
+        async def app(scope, receive, send):
+            pass
+
+        mw = DagsterAuthMiddleware(app)
+        mw.proxy_backend = ProxyAuthBackend(
+            {
+                "DAGSTER_AUTH_PROXY_USER_HEADER": "Remote-User",
+                "DAGSTER_AUTH_PROXY_GROUPS_HEADER": "Remote-Groups",
+                "DAGSTER_AUTH_PROXY_EMAIL_HEADER": "Remote-Email",
+                "DAGSTER_AUTH_PROXY_NAME_HEADER": "Remote-Name",
+                "DAGSTER_AUTH_PROXY_GROUP_PATTERN": "cn={role},ou=dagster,dc=phft",
+            }
+        )
+        return mw
+
+    def test_repeated_ldap_dn_lines_parsed_separately(self, dn_middleware):
+        """Each repeated line is parsed separately: a comma is INSIDE a DN.
+
+        Comma-joining the lines yields one bogus DN blob — _parse_groups_header
+        treats commas as DN-internal and falls back to "single LDAP DN", so no
+        role matches. The admin DN is not the first line.
+        """
+        request = self._proxy_request(
+            [
+                "cn=editors,ou=dagster,dc=phft",
+                "cn=admins,ou=dagster,dc=phft",
+            ]
+        )
+        user = dn_middleware._get_user_from_proxy(request)
+
+        assert user is not None
+        assert user.role == Role.ADMIN
+
+    def test_repeated_json_array_lines_parsed_separately(self, middleware):
+        """Each repeated JSON-array line is parsed separately.
+
+        Comma-joining breaks the JSON framing (["a"],["b"] is not a JSON
+        array), so the arrays must be decoded per line and combined.
+        """
+        request = self._proxy_request(
+            [
+                '["mail-users"]',
+                '["dagster-admins"]',
+            ]
+        )
+        user = middleware._get_user_from_proxy(request)
+
+        assert user is not None
+        assert user.role == Role.ADMIN

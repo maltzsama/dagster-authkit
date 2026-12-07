@@ -256,9 +256,19 @@ class ProxyAuthBackend(AuthBackend):
             )
             return None
 
-        # Extract groups (for role mapping)
-        groups_raw = headers_lower.get(self.groups_header.lower(), "")
-        groups = self._parse_groups_header(groups_raw)
+        # Extract groups (for role mapping). A list is per-line values from
+        # the proxy middleware (repeated header lines): parse each line
+        # separately — commas are internal to LDAP DNs and JSON arrays, so
+        # the lines must not be re-delimited by the join.
+        groups_value = headers_lower.get(self.groups_header.lower(), "")
+        if isinstance(groups_value, list):
+            groups = []
+            for line in groups_value:
+                for group in self._parse_groups_header(str(line)):
+                    if group not in groups:
+                        groups.append(group)
+        else:
+            groups = self._parse_groups_header(groups_value)
 
         # Determine role from groups
         role = self._determine_role_from_groups(groups)

@@ -45,3 +45,4 @@ expect_failure "SQLite with several replicas" --set replicaCount=3
 expect_failure "SQLite with several replicas and Redis" --set replicaCount=3 --set authkit.redisUrl=redis://redis:6379
 expect_failure "SQLite with autoscaling" --set autoscaling.enabled=true
 expect_failure "proxy backend without logoutUrl" --set authkit.backend=proxy
+expect_failure "proxy backend without trustedIPs" --set authkit.backend=proxy --set authkit.proxy.logoutUrl=https://auth.example.com/logout

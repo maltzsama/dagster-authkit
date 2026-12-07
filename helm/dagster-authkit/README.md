@@ -53,6 +53,31 @@ installs need:
 | `persistence.enabled` | `true` | PVC for `/data`. An `emptyDir` when disabled. |
 | `ingress.enabled` | `false` | Expose the webserver through an Ingress. |
 
+### LDAP TLS options
+
+```yaml
+authkit:
+  ldap:
+    useTLS: true
+    caCert: /etc/ssl/certs/ca-certificates.crt   # must exist in the image
+    tlsValidNames: ""   # extra expected certificate hostnames, e.g. when going through a proxy ("*" is rejected)
+    noTLSv13: false     # opt-in workaround to disable TLS 1.3 after a confirmed handshake failure
+```
+
+### Run attribution
+
+Opt-in. When enabled, runs and backfills launched through the UI are tagged with the
+logged-in user (`authkit/user=<username>`), for the mutations AuthKit covers — see the
+main README's Run attribution section for what that does and doesn't guarantee. Disabled
+by default:
+
+```yaml
+authkit:
+  runTags:
+    enabled: false
+    userKey: authkit/user
+```
+
 ### LDAP / Active Directory roles
 
 Map groups to roles with explicit group DNs (see the main README for details):
