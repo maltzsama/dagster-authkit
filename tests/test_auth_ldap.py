@@ -828,6 +828,28 @@ class TestListUsers:
         backend.list_users()
         assert conn.search.call_count == 1
 
+    def test_ignores_searchresref_referral_entries(self, fake_ldap3):
+        """Regression test (found via integration testing against a real Samba Active
+        Directory DC): a SUBTREE search's response can include searchResRef
+        cross-partition referral entries alongside searchResEntry results. Referrals
+        have no "dn" key; list_users must skip them instead of raising a KeyError
+        when it (and the membership-index builder) index entries by "dn"."""
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (
+            True,
+            [],
+            [
+                {"dn": "cn=jdoe,dc=example,dc=com", "type": "searchResEntry", "attributes": {
+                    "cn": ["jdoe"], "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
+                }},
+                {"type": "searchResRef", "uri": ["ldap://other-partition/"]},
+            ],
+            [],
+        )
+        users = backend.list_users()
+        assert [u.username for u in users] == ["jdoe"]
+
 
 # ---------------------------------------------------------------------------
 # Write Operations

@@ -750,6 +750,18 @@ class LDAPAuthBackend(AuthBackend):
                 conn.unbind()
 
     @staticmethod
+    def _is_search_entry(entry: Dict[str, Any]) -> bool:
+        """
+        True for an actual result entry (``searchResEntry``). Some directories —
+        including real Active Directory / Samba AD DCs, confirmed via integration
+        testing — include other item types in a SUBTREE search's response, notably
+        ``searchResRef`` cross-partition referrals, which have no ``dn`` key.
+        Callers that index/iterate a search response by ``entry["dn"]`` must filter
+        these out first to avoid a ``KeyError``.
+        """
+        return entry.get("type", "searchResEntry") == "searchResEntry"
+
+    @staticmethod
     def _is_nested_member(conn, group_dn: str, user_dn: str) -> bool:
         """True if ``user_dn`` is a direct or nested member of ``group_dn`` (Active Directory)."""
         from ldap3.utils.conv import escape_filter_chars
@@ -764,9 +776,7 @@ class LDAPAuthBackend(AuthBackend):
 
         def _found_member() -> bool:
             return any(
-                e.get("dn")
-                for e in (response or [])
-                if e.get("type", "searchResEntry") == "searchResEntry"
+                e.get("dn") for e in (response or []) if LDAPAuthBackend._is_search_entry(e)
             )
 
         if isinstance(result, dict):
@@ -861,6 +871,8 @@ class LDAPAuthBackend(AuthBackend):
             )
             if status and response:
                 for entry in response:
+                    if not self._is_search_entry(entry):
+                        continue
                     group_dn = entry.get("dn")
                     attrs = entry.get("attributes", {})
                     members = list(attrs.get("member", [])) + list(attrs.get("uniqueMember", []))
@@ -912,6 +924,11 @@ class LDAPAuthBackend(AuthBackend):
 
             users = []
             if status and response:
+                # Discard non-entry items (e.g. Active Directory's cross-partition
+                # searchResRef referrals) before anything below indexes by entry["dn"];
+                # they have no "dn" and would otherwise raise a KeyError.
+                response = [e for e in response if self._is_search_entry(e)]
+
                 # Build a membership index once, up front, instead of letting
                 # _determine_role fall back to a fresh service bind + domain-wide
                 # search for every entry whose memberOf is empty (OpenLDAP).
