@@ -2,6 +2,56 @@
 Display Utilities - AuthKit UI for Terminal
 """
 
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+_SENSITIVE_KEY_PARTS = ("PASSWORD", "SECRET", "KEY", "TOKEN")
+_SENSITIVE_QUERY_PARTS = ("password", "secret", "token")
+
+
+def redact_url_credentials(value: str) -> str:
+    """
+    Redact embedded passwords and sensitive query parameters from a URL/DSN.
+
+    Non-URL strings and URLs without credentials are returned unchanged.
+    """
+    if not isinstance(value, str) or "://" not in value:
+        return value
+
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return "********"
+
+    netloc = parsed.netloc
+    changed = False
+
+    if "@" in netloc:
+        userinfo, hostport = netloc.rsplit("@", 1)
+        user, colon, _password = userinfo.partition(":")
+        if colon:
+            netloc = f"{user}:********@{hostport}"
+            changed = True
+
+    query = parsed.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        redacted_pairs = []
+        query_changed = False
+        for param_key, param_val in pairs:
+            if any(part in param_key.lower() for part in _SENSITIVE_QUERY_PARTS):
+                redacted_pairs.append((param_key, "********"))
+                query_changed = True
+            else:
+                redacted_pairs.append((param_key, param_val))
+        if query_changed:
+            query = urlencode(redacted_pairs, safe="*")
+            changed = True
+
+    if not changed:
+        return value
+
+    return urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+
 
 def print_banner():
     """
@@ -19,16 +69,27 @@ def print_banner():
     print(banner)
 
 
-def print_config_summary(config_dict):
+def print_config_summary(config_dict, show_secrets: bool = False):
     """
-    Prints a sanitized summary of the current security configuration.
+    Prints a summary of the current security configuration.
+
+    By default (``show_secrets=False``), keys matching sensitive names
+    (``PASSWORD``, ``SECRET``, ``KEY``, ``TOKEN``) are masked and credentials
+    embedded in URL/DSN values (such as ``DAGSTER_AUTH_DATABASE_URL`` and
+    ``REDIS_URL``) are redacted. Pass ``show_secrets=True`` (or set
+    ``DAGSTER_AUTH_SHOW_SECRETS=true``) to print raw values for debugging.
     """
     print("\n🔧 Current Configuration Summary:")
     print("─────────────────────────────────────────────")
     for key, value in config_dict.items():
-        # Mask sensitive keys
-        if any(secret in key.upper() for secret in ["PASSWORD", "SECRET", "KEY", "TOKEN"]):
+        if show_secrets:
+            display_value = value
+        elif not isinstance(value, bool) and any(
+            secret in key.upper() for secret in _SENSITIVE_KEY_PARTS
+        ):
             display_value = "********"
+        elif isinstance(value, str):
+            display_value = redact_url_credentials(value)
         else:
             display_value = value
         print(f"• {key}: {display_value}")

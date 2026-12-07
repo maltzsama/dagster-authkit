@@ -64,7 +64,12 @@ def main():
 
     # 3. Server Mode: Startup Display
     print_banner()
-    print_config_summary(config.__dict__)
+    show_secrets = getattr(config, "SHOW_SECRETS", False) is True
+    if show_secrets:
+        logger.warning(
+            "DAGSTER_AUTH_SHOW_SECRETS is enabled — sensitive configuration values will be printed in plaintext."
+        )
+    print_config_summary(config.__dict__, show_secrets=show_secrets)
 
     # 4. Verify Dagster API Compatibility
     # Essential to prevent crashes if Dagster updates their internal API.

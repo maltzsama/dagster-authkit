@@ -11,6 +11,8 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from typing import Dict, Optional, Tuple
 
+from dagster_authkit.utils.display import redact_url_credentials
+
 logger = logging.getLogger(__name__)
 
 
@@ -243,12 +245,13 @@ class RedisRateLimiter(RateLimiterBackend):
     Works correctly across multiple pods/instances.
     """
 
-    def __init__(self, redis_url: str):
+    def __init__(self, redis_url: str, show_secrets: bool = False):
         """
         Initialise Redis connection.
 
         Args:
             redis_url: Redis connection URL (``redis://`` or ``rediss://``).
+            show_secrets: If ``True``, log ``redis_url`` unredacted.
 
         Raises:
             RuntimeError: If the ``redis`` package is not installed or
@@ -261,7 +264,8 @@ class RedisRateLimiter(RateLimiterBackend):
 
             # Test connection
             self.redis.ping()
-            logger.info(f"✅ RedisRateLimiter initialized (distributed, url={redis_url})")
+            display_url = redis_url if show_secrets else redact_url_credentials(redis_url)
+            logger.info(f"✅ RedisRateLimiter initialized (distributed, url={display_url})")
         except ImportError:
             raise RuntimeError(
                 "Redis rate limiting requires 'redis' package.\n" "Install with: pip install redis"
@@ -381,6 +385,7 @@ class RateLimiter:
         window_seconds: int = 300,
         enabled: bool = True,
         redis_url: Optional[str] = None,
+        show_secrets: bool = False,
     ):
         """
         Initialise the rate limiter, auto-selecting the backend.
@@ -391,6 +396,7 @@ class RateLimiter:
             enabled:       If ``False``, rate limiting is disabled entirely.
             redis_url:     Redis connection URL. Auto-detected from
                            ``DAGSTER_AUTH_REDIS_URL`` if not provided.
+            show_secrets:  If ``True``, log ``redis_url`` unredacted.
         """
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
@@ -404,7 +410,7 @@ class RateLimiter:
 
         # Select backend
         if redis_url:
-            self.backend = RedisRateLimiter(redis_url)
+            self.backend = RedisRateLimiter(redis_url, show_secrets=show_secrets)
             logger.info("Rate limiting: DISTRIBUTED (Redis)")
         else:
             self.backend = InMemoryRateLimiter()
@@ -505,6 +511,7 @@ def get_rate_limiter() -> RateLimiter:
                     window_seconds=config.RATE_LIMIT_WINDOW_SECONDS,
                     enabled=config.RATE_LIMIT_ENABLED,
                     redis_url=getattr(config, "REDIS_URL", None),
+                    show_secrets=getattr(config, "SHOW_SECRETS", False) is True,
                 )
 
     return _rate_limiter

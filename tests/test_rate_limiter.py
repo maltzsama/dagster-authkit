@@ -430,3 +430,38 @@ class TestRedisRateLimiter:
         limited, count = limiter.check_and_record("user1", 5, 300)
         assert limited is True
         assert count == 5
+
+    def test_init_redacts_redis_url_password_by_default(self, monkeypatch, mock_redis_instance):
+        """RedisRateLimiter init log must not leak password by default."""
+        import sys
+        from unittest.mock import MagicMock
+
+        import dagster_authkit.auth.rate_limiter as rl_mod
+
+        mock_redis_module = MagicMock()
+        mock_redis_module.from_url = MagicMock(return_value=mock_redis_instance)
+        monkeypatch.setitem(sys.modules, "redis", mock_redis_module)
+
+        with patch.object(rl_mod.logger, "info") as mock_info:
+            rl_mod.RedisRateLimiter("redis://:s3cr3t-redis@redis:6379/0")
+        msg = mock_info.call_args[0][0]
+        assert "s3cr3t-redis" not in msg
+        assert "redis://:********@redis:6379/0" in msg
+
+    def test_init_shows_redis_url_password_when_show_secrets_true(
+        self, monkeypatch, mock_redis_instance
+    ):
+        """RedisRateLimiter init log prints raw URL when show_secrets=True."""
+        import sys
+        from unittest.mock import MagicMock
+
+        import dagster_authkit.auth.rate_limiter as rl_mod
+
+        mock_redis_module = MagicMock()
+        mock_redis_module.from_url = MagicMock(return_value=mock_redis_instance)
+        monkeypatch.setitem(sys.modules, "redis", mock_redis_module)
+
+        with patch.object(rl_mod.logger, "info") as mock_info:
+            rl_mod.RedisRateLimiter("redis://:s3cr3t-redis@redis:6379/0", show_secrets=True)
+        msg = mock_info.call_args[0][0]
+        assert "redis://:s3cr3t-redis@redis:6379/0" in msg
