@@ -391,36 +391,57 @@ class LDAPAuthBackend(AuthBackend):
         parts.append("".join(current))
         return parts
 
+    # DN-special characters (RFC 4514): when escaped, these must normalise to a
+    # canonical *escaped* token rather than their raw literal, so an escaped
+    # occurrence is never mistaken for a real, unescaped DN separator/boundary.
+    _DN_SPECIALS = ',=+<>#;"\\ '
+
     @staticmethod
     def _norm_dn(dn: str) -> str:
         """
         Comparable form of a DN: case-insensitive, no space around unescaped ``,``/``=``,
-        and with backslash-escaped characters unescaped to their literal value.
+        with backslash-escaped characters normalised to a single canonical form.
 
         RFC 4514 lets the same character be written either as a literal backslash escape
-        (``\\,``) or as a two-digit hex escape (``\\2c``); both must normalise to the same
-        key so that, e.g., a group DN configured with a literal escape still matches a
-        ``memberOf`` value the directory serialises using the hex form (or vice-versa).
-        Unescaping happens before ``,``/``=`` are treated as separators, so an escaped
-        comma or equals sign inside a value is never mistaken for a DN component boundary.
+        (``\\,``) or as a two-digit hex escape (``\\2c``); both normalise to the same
+        canonical escaped token (``\\2c``) so that, e.g., a group DN configured with a
+        literal escape still matches a ``memberOf`` value the directory serialises using
+        the hex form (or vice-versa).
+
+        Escaped DN-special characters (``, = + < > # ; "`` ``\\`` and space) are kept in
+        that canonical *escaped* form instead of being unescaped to their raw literal:
+        unescaping them to the same character used for real separators would make an
+        escaped comma/equals inside a value indistinguishable from an actual DN component
+        boundary, letting a crafted DN in one container collide with an unrelated, mapped
+        DN in the same container (a role-escalation risk). Non-special escaped characters
+        are still unescaped to their literal value.
         """
         s = str(dn).strip()
         out: List[str] = []
         i = 0
         n = len(s)
         hexdigits = "0123456789abcdefABCDEF"
+        specials = LDAPAuthBackend._DN_SPECIALS
         while i < n:
             ch = s[i]
             if ch == "\\" and i + 1 < n:
                 if i + 2 < n and s[i + 1] in hexdigits and s[i + 2] in hexdigits:
-                    # \XX hex-escaped byte -> literal character (ASCII range only; a
-                    # non-ASCII hex escape is left as-is rather than mis-decoded).
+                    # \XX hex-escaped byte (ASCII range only; a non-ASCII hex escape is
+                    # left as-is rather than mis-decoded).
                     code = int(s[i + 1 : i + 3], 16)
-                    out.append(chr(code) if code < 128 else s[i : i + 3])
+                    literal = chr(code) if code < 128 else None
+                    if literal is None:
+                        out.append(s[i : i + 3])
+                    elif literal in specials:
+                        out.append("\\%02x" % code)
+                    else:
+                        out.append(literal)
                     i += 3
                 else:
-                    # \<char> -> literal char, backslash dropped.
-                    out.append(s[i + 1])
+                    # \<char> -> canonical escaped token for DN-specials, literal
+                    # char (backslash dropped) otherwise.
+                    literal = s[i + 1]
+                    out.append(("\\%02x" % ord(literal)) if literal in specials else literal)
                     i += 2
             elif ch in ",=":
                 while out and out[-1].isspace():
@@ -529,9 +550,13 @@ class LDAPAuthBackend(AuthBackend):
             # 3b. Active Directory's *primary* group (e.g. "Domain Users") is reported by
             # neither memberOf nor the reverse search above. Only resolve it when the
             # regular memberships didn't already decide a role, to avoid an extra
-            # directory round trip on the common path.
-            if role is None and conn:
-                primary_group_dn = self._resolve_primary_group_dn(attrs, conn)
+            # directory round trip on the common path. Always resolved with a
+            # service-bound connection (``service_conn``, opening a dedicated one if
+            # necessary) rather than ``conn``, which from ``authenticate`` is bound as
+            # the end user and may not have permission to read the mapped groups —
+            # otherwise login could disagree with ``get_user`` for the same user.
+            if role is None:
+                primary_group_dn = self._resolve_primary_group_dn(attrs, service_conn)
                 if primary_group_dn:
                     member_of.append(self._norm_dn(primary_group_dn))
                     role = self._role_from_member_of(member_of)
@@ -585,7 +610,7 @@ class LDAPAuthBackend(AuthBackend):
 
             # Active Directory's *primary* group is never reported by the
             # LDAP_MATCHING_RULE_IN_CHAIN matching rule, so resolve and check it separately.
-            primary_group_dn = self._resolve_primary_group_dn(attrs, conn)
+            primary_group_dn = self._resolve_primary_group_dn(attrs, service_conn=conn)
             if primary_group_dn:
                 for role in self._ROLE_PRIORITY:
                     for group_dn in self._groups_for(role):
@@ -632,7 +657,9 @@ class LDAPAuthBackend(AuthBackend):
             data += struct.pack("<I", sub)
         return data
 
-    def _resolve_primary_group_dn(self, attrs: Dict[str, Any], conn) -> Optional[str]:
+    def _resolve_primary_group_dn(
+        self, attrs: Dict[str, Any], service_conn=None
+    ) -> Optional[str]:
         """
         Resolve Active Directory's *primary* group from ``objectSid`` + ``primaryGroupID``.
 
@@ -640,20 +667,44 @@ class LDAPAuthBackend(AuthBackend):
         neither ``memberOf`` nor the ``LDAP_MATCHING_RULE_IN_CHAIN`` matching rule used for
         nested-group checks. Returns the group DN, or ``None`` when the attributes are
         absent (non-AD directories) or the lookup fails.
+
+        ``objectSid`` arrives as raw bytes from some queries and as an already-formatted
+        ``S-1-5-...`` string from others (ldap3 decodes it to text once the AD schema is
+        loaded); both forms are accepted.
+
+        ``service_conn``, if given, must already be bound with the service account and is
+        reused as-is (not unbound here) — this is the common case (``get_user``,
+        ``list_users``, the nested path). When not given (``authenticate``, where the only
+        connection on hand is bound as the end user and may not have permission to read
+        the mapped groups), a dedicated service-bound connection is opened and unbound for
+        this call only, so every role lookup resolves the primary group with the same
+        directory identity.
         """
         object_sid = self._first_raw_value(attrs, "objectSid")
         primary_group_id = self._first_raw_value(attrs, "primaryGroupID")
         if not object_sid or primary_group_id is None:
             return None
 
-        try:
-            from ldap3 import SUBTREE
-            from ldap3.utils.conv import escape_bytes
+        from ldap3 import SAFE_SYNC, SUBTREE, Connection
+        from ldap3.utils.conv import escape_bytes
 
-            sid_bytes = (
-                object_sid.encode("latin-1") if isinstance(object_sid, str) else bytes(object_sid)
+        owns_connection = service_conn is None
+        conn = service_conn
+        if conn is None:
+            conn = Connection(
+                self.server,
+                user=self.bind_dn,
+                password=self.bind_password,
+                client_strategy=SAFE_SYNC,
+                auto_bind=True,
+                receive_timeout=self._get_timeout(),
             )
-            domain_sid = self._sid_bytes_to_str(sid_bytes).rsplit("-", 1)[0]
+        try:
+            if isinstance(object_sid, str):
+                sid_str = object_sid
+            else:
+                sid_str = self._sid_bytes_to_str(bytes(object_sid))
+            domain_sid = sid_str.rsplit("-", 1)[0]
             group_sid_bytes = self._sid_str_to_bytes(f"{domain_sid}-{primary_group_id}")
 
             status, _, response, _ = conn.search(
@@ -669,6 +720,9 @@ class LDAPAuthBackend(AuthBackend):
         except Exception as e:
             logger.warning(f"LDAP: Failed to resolve primary group: {e}")
             return None
+        finally:
+            if owns_connection:
+                conn.unbind()
 
     @staticmethod
     def _is_nested_member(conn, group_dn: str, user_dn: str) -> bool:

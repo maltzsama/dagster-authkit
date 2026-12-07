@@ -595,6 +595,57 @@ class TestPrimaryGroupMembership:
         assert role == Role.EDITOR
         conn.search.assert_not_called()
 
+    def test_object_sid_as_formatted_string_is_resolved(self, fake_ldap3):
+        """ldap3 returns objectSid as an already-formatted "S-1-5-..." string when the AD
+        schema is loaded, not as raw bytes. Encoding that text as latin-1 (treating it as
+        if it were the raw SID) corrupts the parse and the primary group is never
+        resolved, so a user whose only mapped group is their primary group would be
+        refused under REQUIRE_GROUP. The string form must be used as-is."""
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": AD_VIEWERS}], [])
+        attrs = {
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+            "objectSid": USER_SID_STR,  # formatted string, not USER_SID_BYTES
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+        role = backend._determine_role(USER_DN, attrs, conn=conn)
+        assert role == Role.VIEWER
+
+    def test_primary_group_lookup_uses_service_connection(self, fake_ldap3):
+        """During login (authenticate -> _match_role), the only connection on hand is
+        bound as the end user; the primary-group lookup must not reuse it, since the
+        directory may deny ordinary users that read. It must bind with the service
+        account instead, matching get_user/list_users/the nested path."""
+        backend = make_backend(
+            AD_CONFIG,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true",
+            DAGSTER_AUTH_LDAP_BIND_DN="cn=service,dc=example,dc=com",
+            DAGSTER_AUTH_LDAP_BIND_PASSWORD="service-secret",
+        )
+        user_conn = fake_ldap3["connection"]
+        user_conn.search.return_value = (True, [], [{"dn": AD_VIEWERS}], [])
+        attrs = {
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+
+        # No service_conn is passed, mirroring the authenticate() call site where only a
+        # user-bound connection is available.
+        role = backend._determine_role(USER_DN, attrs, conn=user_conn)
+        assert role == Role.VIEWER
+
+        # A dedicated connection must have been opened with the service account's
+        # credentials for the primary-group lookup, not the end user's.
+        service_bind_calls = [
+            call
+            for call in fake_ldap3["ldap3"].Connection.call_args_list
+            if call.kwargs.get("user") == "cn=service,dc=example,dc=com"
+            and call.kwargs.get("password") == "service-secret"
+        ]
+        assert service_bind_calls, "expected a service-bound connection for the primary group lookup"
+
     def test_nested_mode_primary_group_direct_match(self, fake_ldap3):
         """In nested mode, the matching rule never reports the primary group either;
         it must be resolved and checked separately."""
@@ -842,6 +893,17 @@ class TestExplicitGroups:
         # not match.
         different_dn = "CN=Ops,East,OU=Groups,DC=example,DC=com"
         assert backend._determine_role(USER_DN, {"memberOf": [different_dn]}) == Role.VIEWER
+
+    def test_escaped_comma_without_a_space_is_distinct_from_a_real_separator(self):
+        """Regression test: an escaped comma with no following space (e.g. serialised by
+        some directories/clients as ``CN=a\\,OU=b,DC=x``) must not normalise to the same
+        comparison key as the real, unescaped separator in ``CN=a,OU=b,DC=x``. The two
+        are different DNs (one RDN vs. two), and collapsing them would let a user who
+        controls a sibling object's CN acquire an unrelated, mapped group's role."""
+        mapped_group = "CN=a,OU=b,DC=x"
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=mapped_group)
+        escaped_comma_dn = r"CN=a\,OU=b,DC=x"
+        assert backend._determine_role(USER_DN, {"memberOf": [escaped_comma_dn]}) == Role.VIEWER
 
     def test_explicit_wins_over_pattern_for_that_role(self):
         backend = make_backend(
