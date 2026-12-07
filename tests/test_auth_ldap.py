@@ -680,6 +680,24 @@ class TestPrimaryGroupMembership:
         ]
         assert service_bind_calls, "expected a service-bound connection for the primary group lookup"
 
+    def test_service_connection_bind_failure_is_treated_as_a_failed_lookup(self, fake_ldap3):
+        """When no service_conn is supplied (the authenticate() case), opening the
+        dedicated service connection can itself fail (bad service creds, directory
+        unreachable). That must follow _resolve_primary_group_dn's own documented
+        "failed lookup -> None" contract instead of raising out of it and failing
+        the whole login differently than an ordinary search failure would."""
+        backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
+        fake_ldap3["ldap3"].Connection.side_effect = Exception("bind failed: invalid credentials")
+        attrs = {
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+        # No conn/service_conn at all: must not raise, and must fall through to the
+        # same "no group match" handling as any other failed primary-group lookup.
+        assert backend._resolve_primary_group_dn(attrs) is None
+        assert backend._determine_role(USER_DN, attrs) is None
+
     def test_nested_mode_primary_group_direct_match(self, fake_ldap3):
         """In nested mode, the matching rule never reports the primary group either;
         it must be resolved and checked separately."""

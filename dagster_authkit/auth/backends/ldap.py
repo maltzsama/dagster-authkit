@@ -751,16 +751,21 @@ class LDAPAuthBackend(AuthBackend):
 
         owns_connection = service_conn is None
         conn = service_conn
-        if conn is None:
-            conn = Connection(
-                self.server,
-                user=self.bind_dn,
-                password=self.bind_password,
-                client_strategy=SAFE_SYNC,
-                auto_bind=True,
-                receive_timeout=self._get_timeout(),
-            )
         try:
+            if conn is None:
+                # Opening the dedicated service connection is inside the try too: a
+                # bind failure here (bad service credentials, directory unreachable)
+                # must follow this helper's own "failed lookup -> None" contract,
+                # the same as a failed search below, instead of raising out of it.
+                conn = Connection(
+                    self.server,
+                    user=self.bind_dn,
+                    password=self.bind_password,
+                    client_strategy=SAFE_SYNC,
+                    auto_bind=True,
+                    receive_timeout=self._get_timeout(),
+                )
+
             if isinstance(object_sid, str):
                 sid_str = object_sid
             else:
@@ -782,7 +787,8 @@ class LDAPAuthBackend(AuthBackend):
             logger.warning(f"LDAP: Failed to resolve primary group: {e}")
             return None
         finally:
-            if owns_connection:
+            # conn may still be None here if opening it (above) is what raised.
+            if owns_connection and conn is not None:
                 conn.unbind()
 
     @staticmethod
