@@ -601,6 +601,49 @@ class TestRedisBackendSessionVersion:
         assert backend._version_cache["alice"][0] == 2
         assert backend.validate(token) is None
 
+    def test_read_that_queried_before_a_bump_does_not_lower_expired_entry(
+        self, backend, db, monkeypatch
+    ):
+        """Start order is not query order: a read that started second but
+        queried the DB before a bump, and returned only after the newer
+        entry expired, must not lower the cache."""
+        import threading
+        import types
+
+        import dagster_authkit.auth.session as sess_mod
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=lambda: clock["now"]))
+        a_started, b_queried, b_return = threading.Event(), threading.Event(), threading.Event()
+
+        def getter(username):
+            if threading.current_thread().name == "A":
+                a_started.set()
+                b_queried.wait(5)  # A waits for a connection, queries after the bump
+                return db[username]
+            version = db[username]  # B queries before the bump
+            db[username] = 2
+            b_queried.set()
+            b_return.wait(5)  # and returns very late
+            return version
+
+        backend._version_getter = getter
+        results = {}
+        a = threading.Thread(name="A", target=lambda: results.update(a=backend._db_version("alice")))
+        a.start()
+        assert a_started.wait(5)
+        clock["now"] += 1
+        b = threading.Thread(name="B", target=lambda: results.update(b=backend._db_version("alice")))
+        b.start()
+        a.join(5)
+        assert backend._version_cache["alice"][0] == 2
+
+        clock["now"] += 9.5  # A's entry expired; B's start + TTL has not passed
+        b_return.set()
+        b.join(5)
+        assert results == {"a": 2, "b": 2}
+        assert backend._version_cache["alice"][0] == 2
+
     def test_fresh_entry_is_not_lowered_by_a_later_read(self, backend, db):
         """A later read that sees an older value (e.g. a stale snapshot) does
         not lower a fresh entry."""
