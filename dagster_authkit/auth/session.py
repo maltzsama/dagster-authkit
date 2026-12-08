@@ -101,6 +101,7 @@ class _SessionVersionLookup:
         self._version_lock = threading.Lock()
         self._version_getter: Optional[Callable] = None
         self._version_getter_resolved: bool = False
+        self._resolve_lock = threading.Lock()
 
     def _log_no_db_versioning(self, auth_backend: str) -> None:
         """Called once when the auth backend has no session_version column."""
@@ -110,16 +111,26 @@ class _SessionVersionLookup:
 
         No DB probing is done here — the decision is purely config-based.
         Runtime DB errors are handled fail-closed by _db_version().
+
+        The resolved flag is published only after the getter is set:
+        concurrent first requests wait for the decision instead of seeing
+        "resolved" with no getter yet and skipping the version check.
         """
         if self._version_getter_resolved:
             return
-        self._version_getter_resolved = True
+        with self._resolve_lock:
+            if self._version_getter_resolved:
+                return
+            self._version_getter = self._build_version_getter()
+            self._version_getter_resolved = True
 
+    def _build_version_getter(self) -> Optional[Callable]:
+        """Version getter for the configured auth backend, or None."""
         from dagster_authkit.utils.config import config
 
         if config.AUTH_BACKEND not in ("sql", "sqlite"):
             self._log_no_db_versioning(config.AUTH_BACKEND)
-            return
+            return None
 
         name = type(self).__name__
         try:
@@ -136,14 +147,15 @@ class _SessionVersionLookup:
                     get_backend(config.AUTH_BACKEND, config.__dict__)
                 return PeeweeAuthBackend.get_session_version(username)
 
-            self._version_getter = get_version
             logger.info(f"{name}: DB-backed session version enabled")
+            return get_version
         except ImportError as e:
             logger.error(
                 f"{name}: Failed to import SQL backend for version getter: {e}. "
                 "Sessions are not checked against the DB session version.",
                 exc_info=True,
             )
+            return None
 
     def _db_version(self, username: str, token_version: Any = None) -> Optional[int]:
         """Current session_version of ``username`` from the DB (TTL-cached).

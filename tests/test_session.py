@@ -534,6 +534,40 @@ class TestRedisBackendSessionVersion:
         assert backend._db_version("alice") == 2
         assert backend._version_cache["alice"][0] == 2
 
+    def test_concurrent_first_validation_waits_for_the_getter(self, backend, db):
+        """A request arriving while the first one is still resolving the
+        getter must not see "resolved" without a getter and skip the check."""
+        import threading
+
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+        db["alice"] = 2  # the session is revoked by the version
+        backend._version_getter = None
+        backend._version_getter_resolved = False
+
+        building = threading.Event()
+        release = threading.Event()
+
+        def slow_build():
+            building.set()
+            release.wait(5)
+            return lambda u: db[u]
+
+        backend._build_version_getter = slow_build
+        first = threading.Thread(target=backend._resolve_version_getter)
+        first.start()
+        assert building.wait(5)
+
+        result = {}
+        second = threading.Thread(target=lambda: result.update(data=backend.validate(token)))
+        second.start()
+        second.join(0.2)
+        assert second.is_alive()  # waits for the first resolution
+
+        release.set()
+        first.join(5)
+        second.join(5)
+        assert result == {"data": None}
+
     def test_without_sql_backend_sessions_are_stored_unchanged(self, monkeypatch):
         import sys
         from unittest.mock import MagicMock
