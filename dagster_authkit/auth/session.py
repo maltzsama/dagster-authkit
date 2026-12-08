@@ -381,6 +381,8 @@ class CookieBackend(_SessionVersionLookup, SessionBackend):
             # DB unavailable — issue a cookie with in-memory version.
             # It will be rejected on validate() until the DB recovers,
             # but at least the login succeeds and the user sees a clear error.
+            # Unlike RedisBackend.create() this need not refuse: the cookie
+            # still carries a _v, so later version bumps do reject it.
             v = self._versions.get(username, 1)
         return self.serializer.dumps({**data, "_v": v})
 
