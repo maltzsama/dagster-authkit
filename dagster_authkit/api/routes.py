@@ -240,7 +240,10 @@ async def logout(request: Request) -> Response:
         user_data = sessions.validate(session_token)
         if user_data:
             username = user_data.get("username", "unknown")
-            sessions.revoke(session_token)
+        # Revoke even when the session does not validate: validate() fails
+        # closed while the DB is unreachable, but the Redis session must not
+        # outlive the logout and become valid again once the DB is back.
+        sessions.revoke(session_token)
 
     client_ip = _get_client_ip(request)
     log_logout(username, client_ip)

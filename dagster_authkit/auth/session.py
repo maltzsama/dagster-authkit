@@ -379,12 +379,17 @@ class CookieBackend(_SessionVersionLookup, SessionBackend):
 
         Without Redis, individual logout only affects the current pod.
         The token remains valid on other pods until it expires naturally.
-        For cross-pod individual logout, use RedisBackend."""
+        For cross-pod individual logout, use RedisBackend.
+
+        A token with a bad signature or past its max age can never
+        validate, so it is not stored: logout revokes whatever cookie it
+        is sent, and arbitrary cookies must not fill the revoked-token store.
+        """
         try:
             self.serializer.loads(token, max_age=self.max_age)
-            expiry = time.time() + self.max_age
         except Exception:
-            expiry = time.time() + self.max_age
+            return False
+        expiry = time.time() + self.max_age
 
         self._prune_expired_revocations()
         with self._lock:

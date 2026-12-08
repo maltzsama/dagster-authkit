@@ -76,9 +76,17 @@ class TestCookieBackend:
         token2 = backend.create({**user_data, "username": "user2"})
         assert token1 != token2
 
-    def test_revoke_returns_true(self, backend):
-        """revoke should return True (stateless, nothing to do server-side)."""
-        assert backend.revoke("any-token") is True
+    def test_revoke_returns_true(self, backend, user_data):
+        """revoke should return True for a token this backend issued."""
+        assert backend.revoke(backend.create(user_data)) is True
+
+    def test_revoke_ignores_tokens_that_cannot_validate(self, backend):
+        """Logout revokes whatever cookie it gets; forged or garbage tokens
+        must not take space in the revoked-token store."""
+        forged = CookieBackend(secret_key="other-key", max_age=5).create({"username": "admin"})
+        assert backend.revoke("any-token") is False
+        assert backend.revoke(forged) is False
+        assert backend._revoked == {}
 
     def test_revoke_all_increments_version(self, backend, user_data):
         """revoke_all should invalidate all existing tokens for a user."""
@@ -262,25 +270,29 @@ class TestCookieBackendRevokeCap:
     def backend(self):
         return CookieBackend(secret_key="test-secret-key-for-tests", max_age=5)
 
+    @staticmethod
+    def token(backend, name):
+        return backend.create({"username": name, "role": "VIEWER"})
+
     def test_revoke_ok_when_below_capacity(self, backend):
         backend._MAX_REVOKED = 3
-        assert backend.revoke("token-1") is True
-        assert backend.revoke("token-2") is True
+        assert backend.revoke(self.token(backend, "user-1")) is True
+        assert backend.revoke(self.token(backend, "user-2")) is True
         assert len(backend._revoked) == 2
 
     def test_revoke_false_when_at_capacity(self, backend):
         backend._MAX_REVOKED = 2
-        backend.revoke("token-1")
-        backend.revoke("token-2")
-        assert backend.revoke("token-3") is False
+        backend.revoke(self.token(backend, "user-1"))
+        backend.revoke(self.token(backend, "user-2"))
+        assert backend.revoke(self.token(backend, "user-3")) is False
         assert len(backend._revoked) == 2
 
     def test_revoke_logs_warning_at_capacity(self, backend):
         import dagster_authkit.auth.session as sess_mod
         backend._MAX_REVOKED = 1
-        backend.revoke("token-1")
+        backend.revoke(self.token(backend, "user-1"))
         with patch.object(sess_mod.logger, "warning") as mock_warn:
-            backend.revoke("token-2")
+            backend.revoke(self.token(backend, "user-2"))
             mock_warn.assert_called_once()
             msg = mock_warn.call_args[0][0]
             assert "capacity" in msg.lower()
@@ -292,7 +304,7 @@ class TestCookieBackendRevokeCap:
             "stale": 0.0,           # already expired
             "fresh": 9999999999.0,  # still valid
         }
-        result = backend.revoke("new-token")
+        result = backend.revoke(self.token(backend, "user-new"))
         assert result is True
         assert "stale" not in backend._revoked
         assert len(backend._revoked) == 2
