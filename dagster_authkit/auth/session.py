@@ -18,6 +18,10 @@ from itsdangerous import URLSafeTimedSerializer
 logger = logging.getLogger(__name__)
 
 
+class SessionVersionUnavailableError(RuntimeError):
+    """A session cannot be created because its session version is unknown."""
+
+
 class SessionBackend(ABC):
     """
     Abstract base class for session storage backends.
@@ -263,7 +267,7 @@ class RedisBackend(_SessionVersionLookup, SessionBackend):
             if version is None:
                 # validate() skips sessions without a version, so a later
                 # password or role change could never end this one.
-                raise RuntimeError(
+                raise SessionVersionUnavailableError(
                     f"Cannot create a session for '{username}': "
                     "its session version could not be read from the DB."
                 )

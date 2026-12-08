@@ -479,7 +479,9 @@ class TestRedisBackendSessionVersion:
             raise RuntimeError("db down")
 
         backend._version_getter = broken
-        with pytest.raises(RuntimeError, match="session version"):
+        from dagster_authkit.auth.session import SessionVersionUnavailableError
+
+        with pytest.raises(SessionVersionUnavailableError, match="session version"):
             backend.create({"username": "alice", "role": "VIEWER"})
         assert not any(k.startswith("sess:") for k in backend.client.store)
         assert not backend.client.store.get("user_sess:alice")
