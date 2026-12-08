@@ -240,12 +240,16 @@ class TestPeeweeAuthBackendAuthentication:
             return result
 
         monkeypatch.setattr(SecurityHardening, "verify_password", verify_then_change)
-        backend.authenticate("raceuser", "secret")
+        user = backend.authenticate("raceuser", "secret")
 
         row = UserTable.get(UserTable.username == "raceuser")
         assert survived(row)
         assert row.session_version == version_before + 1
         assert row.last_login is not None
+        # The login carries the version its credentials were verified for,
+        # so the session it creates is rejected by the bump.
+        assert user.session_version == version_before
+        assert user.to_dict()["session_version"] == version_before
 
 
 class TestStoredSessionRevocation:
