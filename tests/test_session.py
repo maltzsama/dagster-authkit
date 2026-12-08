@@ -148,6 +148,22 @@ class TestCookieBackendVersioning:
         assert backend._version_getter is not None
         assert backend._version_getter_resolved is True
 
+    def test_resolve_version_getter_sql_backend_import_fails(self, monkeypatch):
+        """If the SQL backend cannot be imported, no getter is set, the
+        decision is still marked resolved, and the failure is logged."""
+        import sys
+
+        import dagster_authkit.auth.session as sess_mod
+
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
+        monkeypatch.setitem(sys.modules, "dagster_authkit.auth.backends.sql", None)
+        backend = CookieBackend(secret_key="test-key", max_age=3600)
+        with patch.object(sess_mod.logger, "error") as mock_error:
+            backend._resolve_version_getter()
+        assert backend._version_getter is None
+        assert backend._version_getter_resolved is True
+        mock_error.assert_called_once()
+
     def test_resolve_version_getter_non_sql_backend(self, monkeypatch):
         """When AUTH_BACKEND is not sql/sqlite, no version getter."""
         monkeypatch.setattr(
