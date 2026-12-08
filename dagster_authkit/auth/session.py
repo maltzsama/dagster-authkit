@@ -3,6 +3,7 @@ Session Management
 Supports Stateless (Signed Cookies) and Stateful (Redis) backends.
 """
 
+import itertools
 import json
 import logging
 import os
@@ -97,7 +98,10 @@ class _SessionVersionLookup:
     _VERSION_CACHE_TTL = 10.0  # seconds
 
     def _init_version_lookup(self) -> None:
+        # username -> (version, read_started_at, read_seq); read_seq orders
+        # the reads by when they started, independent of the wall clock.
         self._version_cache: Dict[str, tuple] = {}
+        self._version_reads = itertools.count()
         self._version_lock = threading.Lock()
         self._version_getter: Optional[Callable] = None
         self._version_getter_resolved: bool = False
@@ -176,6 +180,9 @@ class _SessionVersionLookup:
             if not newer_token:
                 return cached[0]
 
+        started = time.time()
+        with self._version_lock:
+            read_seq = next(self._version_reads)
         try:
             db_version = self._version_getter(username)
         except Exception as e:
@@ -187,12 +194,19 @@ class _SessionVersionLookup:
             return None
         with self._version_lock:
             cached = self._version_cache.get(username)
-            fresh = cached is not None and (time.time() - cached[1]) < self._VERSION_CACHE_TTL
-            if fresh and cached[0] > db_version:
-                # A slower read that started before a bump finished after a
-                # newer read: keep the newer version (versions only grow).
-                return cached[0]
-            self._version_cache[username] = (db_version, time.time())
+            if cached is not None and db_version < cached[0]:
+                # Versions only grow, so a lower value comes from a read that
+                # may predate a bump: it neither replaces the cached version
+                # nor renews its timestamp. It is taken only from a read that
+                # started after the cached one, once that entry expired: the
+                # user row was recreated and its version started over.
+                fresh = (time.time() - cached[1]) < self._VERSION_CACHE_TTL
+                if fresh or read_seq < cached[2]:
+                    return cached[0]
+            last_seq = max(read_seq, cached[2]) if cached is not None else read_seq
+            # The entry ages from the start of the read: what the read saw
+            # may be as old as that.
+            self._version_cache[username] = (db_version, started, last_seq)
         return db_version
 
 

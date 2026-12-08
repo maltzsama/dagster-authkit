@@ -534,6 +534,82 @@ class TestRedisBackendSessionVersion:
         assert backend._db_version("alice") == 2
         assert backend._version_cache["alice"][0] == 2
 
+    def test_slow_read_does_not_replace_newer_version_after_expiry(self, backend, db):
+        """Even once the newer entry expired, a read that started before it
+        must neither replace it nor renew its timestamp: an old (revoked)
+        token would pass for another cache period."""
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+
+        def slow_then_fast(username):
+            backend._version_getter = lambda u: db[u]
+            db["alice"] = 2  # bump lands while this read is in flight
+            backend._db_version("alice", token_version=2)  # newer read caches 2
+            version, filled_at, seq = backend._version_cache["alice"]
+            backend._version_cache["alice"] = (version, filled_at - 3600, seq)  # expired
+            return 1  # value this slow read saw before the bump
+
+        backend._version_getter = slow_then_fast
+        assert backend._db_version("alice") == 2
+        version, filled_at, _ = backend._version_cache["alice"]
+        assert version == 2
+        assert time.time() - filled_at > backend._VERSION_CACHE_TTL  # not renewed
+        assert backend.validate(token) is None
+
+    def test_later_read_replaces_expired_entry_even_if_lower(self, backend, db):
+        """Versions go down only when the user row is recreated; a read that
+        started after the cached one reflects that and replaces it."""
+        db["alice"] = 5
+        assert backend._db_version("alice") == 5
+        version, filled_at, seq = backend._version_cache["alice"]
+        backend._version_cache["alice"] = (version, filled_at - 3600, seq)  # expired
+        db["alice"] = 1
+        assert backend._db_version("alice") == 1
+        assert backend._version_cache["alice"][0] == 1
+
+    def test_slower_read_of_a_higher_version_wins(self, backend, db):
+        """A read that started first but reached the DB last (e.g. it waited
+        for a connection) and saw a bump must not be overruled by the lower
+        version of a read that started after it."""
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+
+        def delayed_then_fast(username):
+            backend._version_getter = lambda u: db[u]
+            backend._db_version("alice")  # later-started read caches 1
+            db["alice"] = 2  # the bump lands before this read reaches the DB
+            return db[username]
+
+        backend._version_getter = delayed_then_fast
+        assert backend._db_version("alice") == 2
+        assert backend._version_cache["alice"][0] == 2
+        assert backend.validate(token) is None
+
+    def test_fresh_entry_is_not_lowered_by_a_later_read(self, backend, db):
+        """A later read that sees an older value (e.g. a stale snapshot) does
+        not lower a fresh entry."""
+        db["alice"] = 2
+        assert backend._db_version("alice") == 2
+        db["alice"] = 1
+        assert backend._db_version("alice", token_version=3) == 2
+        assert backend._version_cache["alice"][0] == 2
+
+    def test_entry_ages_from_the_start_of_the_read(self, backend, db, monkeypatch):
+        """A slow read caches what it saw when it started; its entry must
+        not stay fresh for a full TTL after the read finished."""
+        import types
+
+        import dagster_authkit.auth.session as sess_mod
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=lambda: clock["now"]))
+
+        def slow(username):
+            clock["now"] += 8  # the read takes 8 s
+            return db[username]
+
+        backend._version_getter = slow
+        assert backend._db_version("alice") == 1
+        assert backend._version_cache["alice"][1] == 1000.0
+
     def test_concurrent_first_validation_waits_for_the_getter(self, backend, db):
         """A request arriving while the first one is still resolving the
         getter must not see "resolved" without a getter and skip the check."""
