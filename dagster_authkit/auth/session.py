@@ -234,8 +234,14 @@ class RedisBackend(_SessionVersionLookup, SessionBackend):
             version = user_data.get("session_version")
             if version is None:
                 version = self._db_version(username)
-            if version is not None:
-                data["_v"] = version
+            if version is None:
+                # validate() skips sessions without a version, so a later
+                # password or role change could never end this one.
+                raise RuntimeError(
+                    f"Cannot create a session for '{username}': "
+                    "its session version could not be read from the DB."
+                )
+            data["_v"] = version
         self.client.setex(f"sess:{token}", self.max_age, json.dumps(data))
         self.client.sadd(f"user_sess:{username}", token)
         return token
@@ -248,9 +254,8 @@ class RedisBackend(_SessionVersionLookup, SessionBackend):
 
         self._resolve_version_getter()
         token_version = data.get("_v")
-        # Sessions without a version (created before the upgrade, or while
-        # the DB was down) skip the check; revoke_all still reaches them
-        # through the index.
+        # Sessions without a version (created before the upgrade) skip the
+        # check; revoke_all still reaches them through the index.
         if self._version_getter is not None and token_version is not None:
             current_version = self._db_version(data.get("username", ""), token_version)
             if current_version is None or token_version != current_version:

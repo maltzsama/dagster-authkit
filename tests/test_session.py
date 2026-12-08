@@ -472,6 +472,18 @@ class TestRedisBackendSessionVersion:
         token = backend.create({"username": "alice", "role": "VIEWER"})
         assert self.stored(backend, token)["_v"] == 5
 
+    def test_create_refuses_session_without_version(self, backend):
+        """A session without a version would skip every later version check."""
+
+        def broken(username):
+            raise RuntimeError("db down")
+
+        backend._version_getter = broken
+        with pytest.raises(RuntimeError, match="session version"):
+            backend.create({"username": "alice", "role": "VIEWER"})
+        assert not any(k.startswith("sess:") for k in backend.client.store)
+        assert not backend.client.store.get("user_sess:alice")
+
     def test_validate_accepts_current_version(self, backend):
         token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
         assert backend.validate(token)["username"] == "alice"
