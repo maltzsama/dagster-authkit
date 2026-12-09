@@ -1,0 +1,82 @@
+name: LDAP AD Integration
+
+# Validates dagster_authkit/auth/backends/ldap.py (NESTED_GROUPS, primary-group
+# resolution) against a real Active Directory domain controller, per the review
+# request on PR #37 ("provide integration validation against Active Directory
+# before merging the nested-group feature"). See tests/integration/ad/README.md.
+#
+# Not run on every PR: spinning up a privileged, full AD domain controller is
+# noticeably heavier and slower than the rest of the suite, so this runs on a
+# schedule, on demand, and opt-in per PR via the "needs-ad-validation" label.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1' # weekly, Monday 06:00 UTC
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  ad-integration:
+    name: LDAP backend vs. a real Active Directory
+    if: github.event_name != 'pull_request' || github.event.label.name == 'needs-ad-validation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Install dependencies
+        run: uv pip install --system -e '.[dev,ldap]'
+
+      - name: Start a Samba Active Directory domain controller
+        run: |
+          docker run -d --privileged --name ad-dc \
+            -e REALM='AUTHKIT.TEST' \
+            -e DOMAIN='AUTHKIT' \
+            -e ADMIN_PASS='Passw0rd123!' \
+            -e DNS_FORWARDER='8.8.8.8' \
+            -e BIND_NETWORK_INTERFACES=false \
+            -p 389:389 -p 636:636 \
+            diegogslomp/samba-ad-dc:latest
+
+      - name: Wait for the domain controller to come up
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' ad-dc 2>/dev/null || echo "")
+            echo "check $i: $status"
+            if [ "$status" = "healthy" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "Domain controller never became healthy"
+          docker logs ad-dc
+          exit 1
+
+      - name: Provision test users/groups
+        run: docker exec -i ad-dc bash -s < tests/integration/ad/provision.sh
+
+      - name: Run the LDAP AD integration tests
+        env:
+          AUTHKIT_TEST_AD_SERVER: ldap://localhost:389
+          AUTHKIT_TEST_AD_BASE_DN: DC=authkit,DC=test
+          AUTHKIT_TEST_AD_BIND_DN: AUTHKIT\Administrator
+          AUTHKIT_TEST_AD_BIND_PASSWORD: Passw0rd123!
+        run: uv run pytest tests/integration/test_ldap_ad_live.py -v
+
+      - name: Domain controller logs (on failure)
+        if: failure()
+        run: docker logs ad-dc
+
+      - name: Tear down the domain controller
+        if: always()
+        run: docker rm -f ad-dc

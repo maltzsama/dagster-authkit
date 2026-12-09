@@ -155,6 +155,15 @@ authkit:
     caCert: ""
     roleAttribute: ""
     groupPattern: ""
+    # Explicit group DN(s) per role, separated by ";". Wins over groupPattern for that role.
+    groups:
+      admin: ""
+      editor: ""
+      launcher: ""
+      viewer: ""
+    nestedGroups: false     # match nested group members (Active Directory only)
+    requireGroup: false     # refuse users in none of the mapped groups (default: VIEWER)
+    usernameAttribute: ""   # e.g. sAMAccountName
     tlsValidNames: ""       # extra expected certificate hostnames, comma separated ("*" is rejected)
     noTLSv13: false         # opt-in workaround to disable TLS 1.3 after a confirmed handshake failure
     timeout: 10

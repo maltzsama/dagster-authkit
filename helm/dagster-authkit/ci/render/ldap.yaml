@@ -10,3 +10,9 @@ authkit:
     caCert: /etc/ssl/certs/ca-certificates.crt
     tlsValidNames: "dc1.example.com,dc2.example.com"
     noTLSv13: true
+    groups:
+      admin: "CN=dagster-admins,OU=Groups,DC=example,DC=com"
+      viewer: "CN=dagster-users,OU=Groups,DC=example,DC=com"
+    nestedGroups: true
+    requireGroup: true
+    usernameAttribute: sAMAccountName
