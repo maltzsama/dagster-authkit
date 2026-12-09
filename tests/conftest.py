@@ -122,6 +122,7 @@ def clean_env(monkeypatch):
         "DAGSTER_AUTH_ADMIN_PASSWORD",
         "DAGSTER_AUTH_ENV",
         "DAGSTER_AUTH_LOG_LEVEL",
+        "DAGSTER_AUTH_SHOW_SECRETS",
     ]
     for var in env_vars:
         monkeypatch.delenv(var, raising=False)

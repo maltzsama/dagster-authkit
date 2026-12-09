@@ -326,3 +326,30 @@ class TestAuthConfigServiceToken:
         with caplog.at_level("DEBUG"):
             AuthConfig()
         assert self.VALID_TOKEN not in caplog.text
+
+
+class TestShowSecretsConfig:
+    """Verifies DAGSTER_AUTH_SHOW_SECRETS default and invalid REDIS_URL redaction."""
+
+    def test_defaults_to_false(self):
+        cfg = AuthConfig()
+        assert cfg.SHOW_SECRETS is False
+
+    def test_enabled_when_true(self, monkeypatch):
+        monkeypatch.setenv("DAGSTER_AUTH_SHOW_SECRETS", "true")
+        cfg = AuthConfig()
+        assert cfg.SHOW_SECRETS is True
+
+    def test_invalid_redis_url_redacts_password_by_default(self, monkeypatch):
+        monkeypatch.setenv("DAGSTER_AUTH_REDIS_URL", "http://:super-secret@redis:6379/0")
+        with pytest.raises(ValueError) as exc:
+            AuthConfig()
+        assert "super-secret" not in str(exc.value)
+        assert "http://:********@redis:6379/0" in str(exc.value)
+
+    def test_invalid_redis_url_shows_password_when_show_secrets_enabled(self, monkeypatch):
+        monkeypatch.setenv("DAGSTER_AUTH_SHOW_SECRETS", "true")
+        monkeypatch.setenv("DAGSTER_AUTH_REDIS_URL", "http://:super-secret@redis:6379/0")
+        with pytest.raises(ValueError) as exc:
+            AuthConfig()
+        assert "super-secret" in str(exc.value)

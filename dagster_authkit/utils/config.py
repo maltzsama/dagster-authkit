@@ -8,6 +8,8 @@ import os
 import re
 import secrets
 
+from dagster_authkit.utils.display import redact_url_credentials
+
 logger = logging.getLogger(__name__)
 
 
@@ -102,6 +104,7 @@ class AuthConfig:
             ``DAGSTER_AUTH_ENV``                   Default: ``production``
             ``DAGSTER_AUTH_LOG_LEVEL``             Default: ``INFO``
             ``DAGSTER_AUTH_AUDIT_LOG``             Default: ``true``
+            ``DAGSTER_AUTH_SHOW_SECRETS``          Default: ``false`` (print unredacted secrets/DSNs at startup)
 
         Raises:
             ValueError: If any setting is invalid or a required value is missing.
@@ -285,6 +288,7 @@ class AuthConfig:
         # Logging and Audit
         self.LOG_LEVEL = os.getenv("DAGSTER_AUTH_LOG_LEVEL", "INFO")
         self.AUDIT_LOG_ENABLED = os.getenv("DAGSTER_AUTH_AUDIT_LOG", "true").lower() == "true"
+        self.SHOW_SECRETS = os.getenv("DAGSTER_AUTH_SHOW_SECRETS", "false").lower() == "true"
         self.METRICS_TOKEN = os.getenv("DAGSTER_AUTH_METRICS_TOKEN") or None
 
         # Validate critical settings
@@ -334,8 +338,11 @@ class AuthConfig:
 
         if self.REDIS_URL:
             if not self.REDIS_URL.startswith(("redis://", "rediss://")):
+                display_url = (
+                    self.REDIS_URL if self.SHOW_SECRETS else redact_url_credentials(self.REDIS_URL)
+                )
                 raise ValueError(
-                    f"Invalid REDIS_URL format: {self.REDIS_URL}\n"
+                    f"Invalid REDIS_URL format: {display_url}\n"
                     "Must start with redis:// or rediss://"
                 )
 

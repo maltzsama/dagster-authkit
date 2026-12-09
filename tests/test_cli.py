@@ -485,3 +485,28 @@ class TestMain:
                 from dagster_authkit.cli.main import main
                 main()
         assert exc.value.code == 1
+
+    def test_show_secrets_forwarded_and_logged_as_warning(
+        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+    ):
+        mock_logger = mock_logging.return_value
+        mock_dagster_main = MagicMock()
+        import dagster_webserver.cli
+
+        with (
+            patch.object(sys, "argv", ["dagster-authkit", "-w", "workspace.yaml"]),
+            patch("dagster_authkit.cli.main.config") as mock_config,
+            patch.object(dagster_webserver.cli, "main", mock_dagster_main),
+        ):
+            mock_config.AUTH_BACKEND = "dummy"
+            mock_config.SHOW_SECRETS = True
+            mock_config.__dict__ = {"AUTH_BACKEND": "dummy", "SHOW_SECRETS": True}
+            from dagster_authkit.cli.main import main
+
+            main()
+
+        mock_print_summary.assert_called_once_with(mock_config.__dict__, show_secrets=True)
+        assert any(
+            "DAGSTER_AUTH_SHOW_SECRETS" in str(call.args[0])
+            for call in mock_logger.warning.call_args_list
+        )
