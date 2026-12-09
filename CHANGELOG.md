@@ -9,6 +9,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [1.3.0](https://github.com/maltzsama/dagster-authkit/compare/v1.2.0...v1.3.0) (2026-12-09)
+
+
+### Features
+
+* **ldap:** map Active Directory groups to roles ([3265872](https://github.com/maltzsama/dagster-authkit/commit/32658723cd5e6ced7d3c401ac3d4b8e365732ce0))
+* **ldap:** map Active Directory groups to roles ([5cdd771](https://github.com/maltzsama/dagster-authkit/commit/5cdd771baf4821cf0a623b22ea5272d2dbe40905))
+* **ldap:** TLS options for connecting through a proxy ([196d29a](https://github.com/maltzsama/dagster-authkit/commit/196d29a5d05aecd3f4045dbcb6450eaec0e82f55))
+* **ldap:** TLS options for connecting through a proxy ([c573c2c](https://github.com/maltzsama/dagster-authkit/commit/c573c2cdbbcf1b2a9406626fd93f7567324d7374))
+* **runs:** tag runs and backfills with the launching user ([4a1627d](https://github.com/maltzsama/dagster-authkit/commit/4a1627da5e2c8fc8da1aa8f8674e241ac051a26b))
+* **runs:** tag runs and backfills with the launching user ([6556e99](https://github.com/maltzsama/dagster-authkit/commit/6556e9926982115afd28e39b8fb31d28b3c05d2c))
+
+
+### Bug Fixes
+
+* address maltzsama's review comments ([8cd53e0](https://github.com/maltzsama/dagster-authkit/commit/8cd53e03cccdf864de563904f6dda8ed40d54d95))
+* **chart:** align values schema, drop dead dagster.yml, require proxy trustedIPs ([f2bab1e](https://github.com/maltzsama/dagster-authkit/commit/f2bab1ec4ed218c5a9d858bf8a20575ed4687595))
+* **chart:** align values schema, drop dead dagster.yml, require proxy trustedIPs ([4ce140c](https://github.com/maltzsama/dagster-authkit/commit/4ce140c83fb255b8a1225ae81e0d51618f469667))
+* count only the Redis sessions that were actually deleted ([918279f](https://github.com/maltzsama/dagster-authkit/commit/918279fc485b1bcd86a19af09ab96c522bb87824))
+* keep the newest session version in the version cache ([b0dce79](https://github.com/maltzsama/dagster-authkit/commit/b0dce79eda286b5460bb0004eec045286d072cbf))
+* **ldap:** don't let a service-connection bind failure escape _resolve_primary_group_dn ([6d9c7b1](https://github.com/maltzsama/dagster-authkit/commit/6d9c7b10afb1eb9a31b2e8d6e619062f7073d0ad))
+* **ldap:** normalise interior escaped spaces like literal ones in _norm_dn ([d3d9b59](https://github.com/maltzsama/dagster-authkit/commit/d3d9b599a38d108ede04dcdaf30c9c5ddb75ab63))
+* **ldap:** reject wildcard TLS_VALID_NAMES and qualify TLS 1.3 diagnosis ([54fc7db](https://github.com/maltzsama/dagster-authkit/commit/54fc7dbbf0327024e7640bf13976205bb4016459))
+* **ldap:** resolve primary group with service conn; keep escaped DN separators distinct ([b11205e](https://github.com/maltzsama/dagster-authkit/commit/b11205efd08b71bd6208d16b135e21549a4fce02))
+* **ldap:** skip searchResRef referral entries in list_users ([514cac4](https://github.com/maltzsama/dagster-authkit/commit/514cac4c6ed40ecf4c8043f230727424424e184f))
+* **ldap:** treat ldap3 empty successful nested-group search as not a member ([a374005](https://github.com/maltzsama/dagster-authkit/commit/a3740053b82566ac32ed6dc571407eb84374cec0))
+* lint ([49e78f2](https://github.com/maltzsama/dagster-authkit/commit/49e78f25ea233cf4fba7838bde611f544f35442e))
+* lint ([56c3711](https://github.com/maltzsama/dagster-authkit/commit/56c3711f0146c2cbe07b44ca4067b62052e0b1d4))
+* lower the cached version only from a read that started after it was cached ([b8b202e](https://github.com/maltzsama/dagster-authkit/commit/b8b202ee4a9f1ba981c7877c207625fe19dce21b))
+* merge conflicts ([894ca42](https://github.com/maltzsama/dagster-authkit/commit/894ca42006476b42b6d5117a72b660daf5283245))
+* merge duplicate request headers instead of keeping one ([efc617e](https://github.com/maltzsama/dagster-authkit/commit/efc617e856d5b78fce04624203e81b1042a90cc2))
+* merge duplicate request headers instead of keeping one ([d49002b](https://github.com/maltzsama/dagster-authkit/commit/d49002b368900d1ee30dddc8733a966495f16aa9))
+* more review comments ([ee17a04](https://github.com/maltzsama/dagster-authkit/commit/ee17a0470f4976e5b1cc7ea5eaa5f0aa91444f5d))
+* never let a stale read lower the cached session version ([8114d2b](https://github.com/maltzsama/dagster-authkit/commit/8114d2b4b4162d88a0004b6ab8ba601b68a76c59))
+* parse each repeated header line separately for group mapping ([4272cfc](https://github.com/maltzsama/dagster-authkit/commit/4272cfcd8e79915049a94cec968c455827b75b36))
+* publish the resolved version getter only after it is set ([5b015f1](https://github.com/maltzsama/dagster-authkit/commit/5b015f18bd31194121d310107473ced8b9b57e4e))
+* redact URL/DSN credentials in startup logs by default ([efbbfa9](https://github.com/maltzsama/dagster-authkit/commit/efbbfa9ff693895fd2838887d1e3690f54586595))
+* redact URL/DSN credentials in startup logs by default ([afa2643](https://github.com/maltzsama/dagster-authkit/commit/afa2643afe89bdf805c6a7fec3ac5c78c9260f72))
+* refuse to create a Redis session without a session version ([bcf7551](https://github.com/maltzsama/dagster-authkit/commit/bcf7551a33efeee63b29461cdae274b9b9c9f406))
+* reject sessions of logins that race an account change ([00878b4](https://github.com/maltzsama/dagster-authkit/commit/00878b4498b0ab2944d4fa2b92f1e5244927c48e))
+* reject sessions of logins that race an account change ([752d805](https://github.com/maltzsama/dagster-authkit/commit/752d805f17edcaf5a0f851b9a1d25330520953f8))
+* report failed session revocation in the CLI ([430606d](https://github.com/maltzsama/dagster-authkit/commit/430606de2e624c816b26d79e40af260d075b8c6e))
+* review comments ([50d4b63](https://github.com/maltzsama/dagster-authkit/commit/50d4b63d979984bd3e8c7a16b8ba344349cc478c))
+* review comments ([fc94317](https://github.com/maltzsama/dagster-authkit/commit/fc943175ef32d0b3146eddd9c9e96a3d1f4eef2d))
+* review comments ([3fe8190](https://github.com/maltzsama/dagster-authkit/commit/3fe81908a5e560bdf9792d6fbfa443033f38f113))
+* revoke Redis sessions when the session version is bumped ([01bf2b1](https://github.com/maltzsama/dagster-authkit/commit/01bf2b1fe459db0e46f0d20309a64e5b3f3ec802))
+* revoke the presented session on logout even if it does not validate ([4d2b8f9](https://github.com/maltzsama/dagster-authkit/commit/4d2b8f94a136c2c3201172fdee3ba639e9ed22bb))
+* **runs:** disable run attribution by default, use an AuthKit-owned tag key ([de87d60](https://github.com/maltzsama/dagster-authkit/commit/de87d601f25ab5079e208ee82935dc491542f085))
+* set finite socket timeouts on the Redis session client ([b0ea298](https://github.com/maltzsama/dagster-authkit/commit/b0ea2985d27b55e8cb53778798af5a96f82e0cab))
+* set up the SQL backend before looking up session versions ([fdc3894](https://github.com/maltzsama/dagster-authkit/commit/fdc38945c488b62b4eade401938c0ce9d8bd1c2f))
+* show a login error instead of a 500 when no session can be created ([61f5d7c](https://github.com/maltzsama/dagster-authkit/commit/61f5d7ce3a29eeb6f51bce21857459dce48f4afb))
+* stop login from writing back a stale user row ([c9bbda5](https://github.com/maltzsama/dagster-authkit/commit/c9bbda5ba4f24447b29f03bd7c044cea770fb0b5))
+
+
+### Documentation
+
+* explain why cookie sessions are issued without a DB version ([74d4e7b](https://github.com/maltzsama/dagster-authkit/commit/74d4e7b86e9c9b7a1633f123e99217c4e235fe30))
+
 ## [1.2.0](https://github.com/maltzsama/dagster-authkit/compare/v1.1.0...v1.2.0) (2026-10-10)
 
 
