@@ -14,6 +14,7 @@ import pytest
 
 from dagster_authkit.auth.backends.base import Role
 from dagster_authkit.auth.backends.sql import PeeweeAuthBackend, UserTable
+from dagster_authkit.auth.security import SecurityHardening
 
 
 @pytest.fixture
@@ -185,6 +186,14 @@ class TestPeeweeAuthBackendAuthentication:
         """Nonexistent user should return None."""
         assert backend.authenticate("ghost", "pass") is None
 
+    def test_authenticate_returns_session_version(self, backend):
+        """The version is read with the credentials so sessions can carry it."""
+        backend.add_user("versionuser", "pass", Role.VIEWER)
+        backend.change_role("versionuser", Role.EDITOR)  # bumps 1 -> 2
+        user = backend.authenticate("versionuser", "pass")
+        assert user.session_version == 2
+        assert user.to_dict()["session_version"] == 2
+
     def test_authenticate_updates_last_login(self, backend):
         """Successful authentication should update last_login timestamp."""
         backend.add_user("loginuser", "pass", Role.VIEWER)
@@ -193,6 +202,54 @@ class TestPeeweeAuthBackendAuthentication:
         backend.authenticate("loginuser", "pass")
         user_after = UserTable.get(UserTable.username == "loginuser")
         assert user_after.last_login is not None
+
+    @pytest.mark.parametrize(
+        "change, survived",
+        [
+            (
+                lambda be: be.change_password("raceuser", "new-secret", performed_by="admin"),
+                lambda row: SecurityHardening.verify_password("new-secret", row.password_hash),
+            ),
+            (
+                lambda be: be.change_role("raceuser", Role.ADMIN, performed_by="admin"),
+                lambda row: row.role_value == Role.ADMIN.value,
+            ),
+            (
+                lambda be: be.delete_user("raceuser", performed_by="admin"),
+                lambda row: row.is_active is False,
+            ),
+        ],
+        ids=["change_password", "change_role", "delete_user"],
+    )
+    def test_login_does_not_undo_concurrent_account_change(
+        self, backend, monkeypatch, change, survived
+    ):
+        """An account change made while a login request is still verifying the
+        password must survive the login: recording last_login must not write
+        back the user row as it was read before the change."""
+        backend.add_user("raceuser", "secret", Role.VIEWER)
+        version_before = UserTable.get(UserTable.username == "raceuser").session_version
+
+        real_verify = SecurityHardening.verify_password
+
+        def verify_then_change(password, password_hash):
+            result = real_verify(password, password_hash)
+            # The admin acts between the login's SELECT and its write.
+            monkeypatch.setattr(SecurityHardening, "verify_password", real_verify)
+            change(backend)
+            return result
+
+        monkeypatch.setattr(SecurityHardening, "verify_password", verify_then_change)
+        user = backend.authenticate("raceuser", "secret")
+
+        row = UserTable.get(UserTable.username == "raceuser")
+        assert survived(row)
+        assert row.session_version == version_before + 1
+        assert row.last_login is not None
+        # The login carries the version its credentials were verified for,
+        # so the session it creates is rejected by the bump.
+        assert user.session_version == version_before
+        assert user.to_dict()["session_version"] == version_before
 
 
 class TestStoredSessionRevocation:

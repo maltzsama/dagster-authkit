@@ -114,9 +114,13 @@ class PeeweeAuthBackend(AuthBackend):
             )
 
             if SecurityHardening.verify_password(password, user_obj.password_hash):
-                # Update last login timestamp
-                user_obj.last_login = datetime.now(timezone.utc)
-                user_obj.save()
+                # Write only last_login. user_obj.save() would write back the
+                # whole row as read above, undoing a password, role or
+                # deactivation change (and its session_version bump) made
+                # while the password was being verified.
+                UserTable.update(last_login=datetime.now(timezone.utc)).where(
+                    UserTable.username == user_obj.username
+                ).execute()
 
                 return AuthUser.from_dict(
                     {
@@ -124,6 +128,10 @@ class PeeweeAuthBackend(AuthBackend):
                         "role": user_obj.role_value,  # Int handled by AuthUser logic
                         "email": user_obj.email or "",
                         "full_name": user_obj.full_name or "",
+                        # Read in the same SELECT as the password hash: a
+                        # change committed after it bumps the version past
+                        # this value, so the new session is rejected.
+                        "session_version": user_obj.session_version,
                     }
                 )
         except DoesNotExist:
@@ -239,9 +247,11 @@ class PeeweeAuthBackend(AuthBackend):
     def _revoke_stored_sessions(username: str) -> bool:
         """Drop the user's sessions from a stateful session store (Redis).
 
-        Redis sessions are not tied to session_version, so the bump alone would
-        leave them valid until they expire. Cookie sessions in DB-backed mode
-        need nothing here: they are invalidated by the bump itself.
+        Redis sessions carrying a session_version are also rejected by the
+        bump, but only after the version cache expires, and sessions created
+        before versions were stored are not checked at all; deleting them
+        here ends them right away. Cookie sessions in DB-backed mode need
+        nothing here: they are invalidated by the bump itself.
 
         Best-effort: the credential/role change is already committed, so a
         session store failure is logged instead of raised.

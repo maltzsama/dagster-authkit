@@ -76,9 +76,17 @@ class TestCookieBackend:
         token2 = backend.create({**user_data, "username": "user2"})
         assert token1 != token2
 
-    def test_revoke_returns_true(self, backend):
-        """revoke should return True (stateless, nothing to do server-side)."""
-        assert backend.revoke("any-token") is True
+    def test_revoke_returns_true(self, backend, user_data):
+        """revoke should return True for a token this backend issued."""
+        assert backend.revoke(backend.create(user_data)) is True
+
+    def test_revoke_ignores_tokens_that_cannot_validate(self, backend):
+        """Logout revokes whatever cookie it gets; forged or garbage tokens
+        must not take space in the revoked-token store."""
+        forged = CookieBackend(secret_key="other-key", max_age=5).create({"username": "admin"})
+        assert backend.revoke("any-token") is False
+        assert backend.revoke(forged) is False
+        assert backend._revoked == {}
 
     def test_revoke_all_increments_version(self, backend, user_data):
         """revoke_all should invalidate all existing tokens for a user."""
@@ -139,6 +147,22 @@ class TestCookieBackendVersioning:
         backend._resolve_version_getter()
         assert backend._version_getter is not None
         assert backend._version_getter_resolved is True
+
+    def test_resolve_version_getter_sql_backend_import_fails(self, monkeypatch):
+        """If the SQL backend cannot be imported, no getter is set, the
+        decision is still marked resolved, and the failure is logged."""
+        import sys
+
+        import dagster_authkit.auth.session as sess_mod
+
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
+        monkeypatch.setitem(sys.modules, "dagster_authkit.auth.backends.sql", None)
+        backend = CookieBackend(secret_key="test-key", max_age=3600)
+        with patch.object(sess_mod.logger, "error") as mock_error:
+            backend._resolve_version_getter()
+        assert backend._version_getter is None
+        assert backend._version_getter_resolved is True
+        mock_error.assert_called_once()
 
     def test_resolve_version_getter_non_sql_backend(self, monkeypatch):
         """When AUTH_BACKEND is not sql/sqlite, no version getter."""
@@ -227,6 +251,34 @@ class TestCookieBackendVersioning:
         assert result is None
 
 
+    def test_create_keeps_version_read_at_login(self):
+        """A login that verified the old password carries the old version:
+        its cookie must not pick up the version bumped meanwhile."""
+        backend = CookieBackend(secret_key="test-key", max_age=3600)
+        backend._version_getter = lambda u: 2  # bumped after the login read 1
+        backend._version_getter_resolved = True
+
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+
+        assert "session_version" not in backend.serializer.loads(token)
+        assert backend.validate(token) is None
+
+    def test_newer_token_bypasses_stale_cache(self):
+        """A token issued after a version bump on another pod is accepted
+        right away instead of after the cache entry expires."""
+        db = {"alice": 1}
+        backend = CookieBackend(secret_key="test-key", max_age=3600)
+        backend._version_getter = lambda u: db[u]
+        backend._version_getter_resolved = True
+        assert backend._current_version("alice") == 1  # cache filled with 1
+
+        db["alice"] = 2  # password changed on another pod
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 2})
+
+        assert backend.validate(token)["username"] == "alice"
+        assert backend._current_version("alice") == 2
+
+
 class TestCookieBackendRevokeCap:
     """Verifies that _MAX_REVOKED prevents OOM from adversarial revocations."""
 
@@ -234,25 +286,29 @@ class TestCookieBackendRevokeCap:
     def backend(self):
         return CookieBackend(secret_key="test-secret-key-for-tests", max_age=5)
 
+    @staticmethod
+    def token(backend, name):
+        return backend.create({"username": name, "role": "VIEWER"})
+
     def test_revoke_ok_when_below_capacity(self, backend):
         backend._MAX_REVOKED = 3
-        assert backend.revoke("token-1") is True
-        assert backend.revoke("token-2") is True
+        assert backend.revoke(self.token(backend, "user-1")) is True
+        assert backend.revoke(self.token(backend, "user-2")) is True
         assert len(backend._revoked) == 2
 
     def test_revoke_false_when_at_capacity(self, backend):
         backend._MAX_REVOKED = 2
-        backend.revoke("token-1")
-        backend.revoke("token-2")
-        assert backend.revoke("token-3") is False
+        backend.revoke(self.token(backend, "user-1"))
+        backend.revoke(self.token(backend, "user-2"))
+        assert backend.revoke(self.token(backend, "user-3")) is False
         assert len(backend._revoked) == 2
 
     def test_revoke_logs_warning_at_capacity(self, backend):
         import dagster_authkit.auth.session as sess_mod
         backend._MAX_REVOKED = 1
-        backend.revoke("token-1")
+        backend.revoke(self.token(backend, "user-1"))
         with patch.object(sess_mod.logger, "warning") as mock_warn:
-            backend.revoke("token-2")
+            backend.revoke(self.token(backend, "user-2"))
             mock_warn.assert_called_once()
             msg = mock_warn.call_args[0][0]
             assert "capacity" in msg.lower()
@@ -264,7 +320,7 @@ class TestCookieBackendRevokeCap:
             "stale": 0.0,           # already expired
             "fresh": 9999999999.0,  # still valid
         }
-        result = backend.revoke("new-token")
+        result = backend.revoke(self.token(backend, "user-new"))
         assert result is True
         assert "stale" not in backend._revoked
         assert len(backend._revoked) == 2
@@ -365,3 +421,384 @@ class TestRedisBackend:
         assert kwargs["socket_connect_timeout"] == backend.SOCKET_CONNECT_TIMEOUT
         assert kwargs["socket_timeout"] == backend.SOCKET_TIMEOUT
         assert 0 < backend.SOCKET_TIMEOUT <= 30
+
+
+class FakeRedis:
+    """Minimal in-memory stand-in for the redis client used by RedisBackend."""
+
+    def __init__(self):
+        self.store = {}
+
+    def setex(self, key, ttl, value):
+        self.store[key] = value
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def sadd(self, key, *members):
+        self.store.setdefault(key, set()).update(members)
+
+    def smembers(self, key):
+        return set(self.store.get(key, set()))
+
+    def srem(self, key, *members):
+        self.store.get(key, set()).difference_update(members)
+
+    def delete(self, *keys):
+        return sum(self.store.pop(k, None) is not None for k in keys)
+
+
+class TestRedisBackendSessionVersion:
+    """Verifies that Redis sessions are checked against the DB session_version."""
+
+    @pytest.fixture
+    def db(self):
+        return {"alice": 1}
+
+    @pytest.fixture
+    def backend(self, monkeypatch, db):
+        import sys
+        from unittest.mock import MagicMock
+
+        from dagster_authkit.auth.session import RedisBackend
+
+        fake = FakeRedis()
+        redis_module = MagicMock()
+        redis_module.from_url = MagicMock(return_value=fake)
+        monkeypatch.setitem(sys.modules, "redis", redis_module)
+        be = RedisBackend(redis_url="redis://localhost:6379/0", max_age=3600)
+        be._version_getter = lambda u: db[u]
+        be._version_getter_resolved = True
+        return be
+
+    def stored(self, backend, token):
+        import json
+
+        return json.loads(backend.client.get(f"sess:{token}"))
+
+    def test_create_stores_version_read_at_login(self, backend, db):
+        db["alice"] = 2
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+        data = self.stored(backend, token)
+        assert data["_v"] == 1
+        assert "session_version" not in data
+
+    def test_create_without_login_version_reads_db(self, backend, db):
+        db["alice"] = 5
+        token = backend.create({"username": "alice", "role": "VIEWER"})
+        assert self.stored(backend, token)["_v"] == 5
+
+    def test_create_refuses_session_without_version(self, backend):
+        """A session without a version would skip every later version check."""
+
+        def broken(username):
+            raise RuntimeError("db down")
+
+        backend._version_getter = broken
+        from dagster_authkit.auth.session import SessionVersionUnavailableError
+
+        with pytest.raises(SessionVersionUnavailableError, match="session version"):
+            backend.create({"username": "alice", "role": "VIEWER"})
+        assert not any(k.startswith("sess:") for k in backend.client.store)
+        assert not backend.client.store.get("user_sess:alice")
+
+    def test_validate_accepts_current_version(self, backend):
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+        assert backend.validate(token)["username"] == "alice"
+
+    def test_validate_rejects_bumped_version(self, backend, db):
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+        db["alice"] = 2
+        backend._version_cache.clear()  # cache TTL elapsed
+        assert backend.validate(token) is None
+
+    def test_validate_fails_closed_when_db_is_down(self, backend):
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+        backend._version_cache.clear()
+
+        def broken(username):
+            raise RuntimeError("db down")
+
+        backend._version_getter = broken
+        assert backend.validate(token) is None
+
+    def test_validate_accepts_session_without_version(self, backend):
+        """Sessions created before the upgrade carry no version."""
+        import json
+
+        backend.client.setex("sess:legacy", 3600, json.dumps({"username": "alice"}))
+        assert backend.validate("legacy") == {"username": "alice"}
+
+    def test_newer_token_bypasses_stale_cache(self, backend, db):
+        assert backend._db_version("alice") == 1  # cache filled with 1
+        db["alice"] = 2
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 2})
+        assert backend.validate(token)["username"] == "alice"
+
+    def test_slow_read_does_not_restore_older_version(self, backend, db):
+        """A DB read that started before a bump and finishes after a newer
+        read must not put the older version back into the cache."""
+        overtaken = []
+
+        def slow_then_fast(username):
+            if not overtaken:
+                overtaken.append(True)
+                db["alice"] = 2  # bump lands while this read is in flight
+                backend._db_version("alice", token_version=2)  # newer read caches 2
+                return 1  # value this slow read saw before the bump
+            return db[username]
+
+        backend._version_getter = slow_then_fast
+        assert backend._db_version("alice") == 2
+        assert backend._version_cache["alice"][0] == 2
+
+    def test_slow_read_does_not_replace_newer_version_after_expiry(self, backend, db):
+        """Even once the newer entry expired, a read that started before it
+        must neither replace it nor renew its timestamp: an old (revoked)
+        token would pass for another cache period."""
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+
+        def slow_then_fast(username):
+            backend._version_getter = lambda u: db[u]
+            db["alice"] = 2  # bump lands while this read is in flight
+            backend._db_version("alice", token_version=2)  # newer read caches 2
+            version, filled_at, seq = backend._version_cache["alice"]
+            backend._version_cache["alice"] = (version, filled_at - 3600, seq)  # expired
+            return 1  # value this slow read saw before the bump
+
+        backend._version_getter = slow_then_fast
+        assert backend._db_version("alice") == 2
+        version, filled_at, _ = backend._version_cache["alice"]
+        assert version == 2
+        assert time.time() - filled_at > backend._VERSION_CACHE_TTL  # not renewed
+        assert backend.validate(token) is None
+
+    def test_later_read_replaces_expired_entry_even_if_lower(self, backend, db):
+        """Versions go down only when the user row is recreated; a read that
+        started after the cached one reflects that and replaces it."""
+        db["alice"] = 5
+        assert backend._db_version("alice") == 5
+        version, filled_at, seq = backend._version_cache["alice"]
+        backend._version_cache["alice"] = (version, filled_at - 3600, seq)  # expired
+        db["alice"] = 1
+        assert backend._db_version("alice") == 1
+        assert backend._version_cache["alice"][0] == 1
+
+    def test_slower_read_of_a_higher_version_wins(self, backend, db):
+        """A read that started first but reached the DB last (e.g. it waited
+        for a connection) and saw a bump must not be overruled by the lower
+        version of a read that started after it."""
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+
+        def delayed_then_fast(username):
+            backend._version_getter = lambda u: db[u]
+            backend._db_version("alice")  # later-started read caches 1
+            db["alice"] = 2  # the bump lands before this read reaches the DB
+            return db[username]
+
+        backend._version_getter = delayed_then_fast
+        assert backend._db_version("alice") == 2
+        assert backend._version_cache["alice"][0] == 2
+        assert backend.validate(token) is None
+
+    def test_read_that_queried_before_a_bump_does_not_lower_expired_entry(
+        self, backend, db, monkeypatch
+    ):
+        """Start order is not query order: a read that started second but
+        queried the DB before a bump, and returned only after the newer
+        entry expired, must not lower the cache."""
+        import threading
+        import types
+
+        import dagster_authkit.auth.session as sess_mod
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=lambda: clock["now"]))
+        a_started, b_queried, b_return = threading.Event(), threading.Event(), threading.Event()
+
+        def getter(username):
+            if threading.current_thread().name == "A":
+                a_started.set()
+                b_queried.wait(5)  # A waits for a connection, queries after the bump
+                return db[username]
+            version = db[username]  # B queries before the bump
+            db[username] = 2
+            b_queried.set()
+            b_return.wait(5)  # and returns very late
+            return version
+
+        backend._version_getter = getter
+        results = {}
+        a = threading.Thread(name="A", target=lambda: results.update(a=backend._db_version("alice")))
+        a.start()
+        assert a_started.wait(5)
+        clock["now"] += 1
+        b = threading.Thread(name="B", target=lambda: results.update(b=backend._db_version("alice")))
+        b.start()
+        a.join(5)
+        assert backend._version_cache["alice"][0] == 2
+
+        clock["now"] += 9.5  # A's entry expired; B's start + TTL has not passed
+        b_return.set()
+        b.join(5)
+        assert results == {"a": 2, "b": 2}
+        assert backend._version_cache["alice"][0] == 2
+
+    def test_fresh_entry_is_not_lowered_by_a_later_read(self, backend, db):
+        """A later read that sees an older value (e.g. a stale snapshot) does
+        not lower a fresh entry."""
+        db["alice"] = 2
+        assert backend._db_version("alice") == 2
+        db["alice"] = 1
+        assert backend._db_version("alice", token_version=3) == 2
+        assert backend._version_cache["alice"][0] == 2
+
+    def test_entry_ages_from_the_start_of_the_read(self, backend, db, monkeypatch):
+        """A slow read caches what it saw when it started; its entry must
+        not stay fresh for a full TTL after the read finished."""
+        import types
+
+        import dagster_authkit.auth.session as sess_mod
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=lambda: clock["now"]))
+
+        def slow(username):
+            clock["now"] += 8  # the read takes 8 s
+            return db[username]
+
+        backend._version_getter = slow
+        assert backend._db_version("alice") == 1
+        assert backend._version_cache["alice"][1] == 1000.0
+
+    def test_concurrent_first_validation_waits_for_the_getter(self, backend, db):
+        """A request arriving while the first one is still resolving the
+        getter must not see "resolved" without a getter and skip the check."""
+        import threading
+
+        token = backend.create({"username": "alice", "role": "VIEWER", "session_version": 1})
+        db["alice"] = 2  # the session is revoked by the version
+        backend._version_getter = None
+        backend._version_getter_resolved = False
+
+        building = threading.Event()
+        release = threading.Event()
+
+        def slow_build():
+            building.set()
+            release.wait(5)
+            return lambda u: db[u]
+
+        backend._build_version_getter = slow_build
+        first = threading.Thread(target=backend._resolve_version_getter)
+        first.start()
+        assert building.wait(5)
+
+        result = {}
+        second = threading.Thread(target=lambda: result.update(data=backend.validate(token)))
+        second.start()
+        second.join(0.2)
+        assert second.is_alive()  # waits for the first resolution
+
+        release.set()
+        first.join(5)
+        second.join(5)
+        assert result == {"data": None}
+
+    def test_without_sql_backend_sessions_are_stored_unchanged(self, monkeypatch):
+        import sys
+        from unittest.mock import MagicMock
+
+        from dagster_authkit.auth.session import RedisBackend
+
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "ldap")
+        redis_module = MagicMock()
+        redis_module.from_url = MagicMock(return_value=FakeRedis())
+        monkeypatch.setitem(sys.modules, "redis", redis_module)
+        be = RedisBackend(redis_url="redis://localhost:6379/0", max_age=3600)
+
+        token = be.create({"username": "bob", "role": "VIEWER"})
+
+        assert self.stored(be, token) == {"username": "bob", "role": "VIEWER"}
+        assert be.validate(token) == {"username": "bob", "role": "VIEWER"}
+
+
+class TestLoginRacingAccountChange:
+    """End to end: a login that verified the old password just before an
+    account change must not leave a valid session behind."""
+
+    @pytest.fixture
+    def sql_backend(self, monkeypatch):
+        from dagster_authkit.auth.backends.base import Role
+        from dagster_authkit.auth.backends.sql import PeeweeAuthBackend, UserTable
+
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
+        be = PeeweeAuthBackend({"DAGSTER_AUTH_DATABASE_URL": "sqlite:///:memory:"})
+        be.add_user("alice", "old-secret", Role.VIEWER)
+        yield be
+        UserTable.drop_table(safe=True)
+
+    @pytest.fixture
+    def redis_backend(self, monkeypatch):
+        import sys
+        from unittest.mock import MagicMock
+
+        from dagster_authkit.auth.session import RedisBackend
+
+        redis_module = MagicMock()
+        redis_module.from_url = MagicMock(return_value=FakeRedis())
+        monkeypatch.setitem(sys.modules, "redis", redis_module)
+        return RedisBackend(redis_url="redis://localhost:6379/0", max_age=3600)
+
+    @pytest.mark.parametrize("session_backend", ["redis", "cookie"])
+    def test_session_of_racing_login_is_rejected(
+        self, sql_backend, redis_backend, monkeypatch, session_backend
+    ):
+        backend = (
+            redis_backend
+            if session_backend == "redis"
+            else CookieBackend(secret_key="test-key", max_age=3600)
+        )
+        monkeypatch.setattr(sessions, "backend", backend)
+
+        # The login verifies the old password ...
+        user = sql_backend.authenticate("alice", "old-secret")
+        assert user is not None
+        # ... the password is changed and all sessions revoked ...
+        assert sql_backend.change_password("alice", "new-secret", performed_by="admin")
+        # ... and only then does the login register its session.
+        token = sessions.create(user.to_dict())
+
+        backend._version_cache.clear()  # cache TTL elapsed
+        assert sessions.validate(token) is None
+
+    @pytest.mark.parametrize("session_backend", ["redis", "cookie"])
+    def test_sessions_survive_a_restart_before_the_first_login(
+        self, sql_backend, redis_backend, monkeypatch, session_backend
+    ):
+        """After a restart the users table is unbound until the SQL backend is
+        created; the version lookup must set it up instead of rejecting every
+        session until someone logs in."""
+        from dagster_authkit.auth.backends.sql import UserTable
+        from dagster_authkit.auth.session import RedisBackend
+
+        def make():  # a new process; Redis sessions live in the shared store
+            if session_backend == "redis":
+                return RedisBackend(redis_url="redis://localhost:6379/0", max_age=3600)
+            return CookieBackend(secret_key="test-key", max_age=3600)
+
+        token = make().create(sql_backend.authenticate("alice", "old-secret").to_dict())
+
+        bound = UserTable._meta.database
+        monkeypatch.setattr(UserTable._meta, "database", None)  # fresh process
+        set_up = []
+
+        def fake_get_backend(name, config):
+            set_up.append(name)
+            UserTable._meta.database = bound
+
+        monkeypatch.setattr("dagster_authkit.core.registry.get_backend", fake_get_backend)
+        restarted = make()
+
+        assert restarted.validate(token)["username"] == "alice"
+        assert set_up == ["sql"]

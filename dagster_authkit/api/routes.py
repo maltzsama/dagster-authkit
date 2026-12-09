@@ -21,7 +21,7 @@ from dagster_authkit.auth.rate_limiter import (
     reset_rate_limit,
 )
 from dagster_authkit.auth.security import SecurityHardening
-from dagster_authkit.auth.session import sessions
+from dagster_authkit.auth.session import SessionVersionUnavailableError, sessions
 from dagster_authkit.core.registry import get_backend
 from dagster_authkit.utils.audit import (
     log_audit_event,
@@ -202,7 +202,13 @@ async def process_login(request: Request) -> Response:
     log_login_attempt(username, True, client_ip)
     track_login_attempt(True, username)
 
-    session_token = sessions.create(user.to_dict())
+    try:
+        session_token = sessions.create(user.to_dict())
+    except SessionVersionUnavailableError as e:
+        logger.exception(f"Session not created: {e}")
+        return RedirectResponse(
+            url=f"/auth/login?next={next_url}&error=System+error.", status_code=302
+        )
     track_session_created()
 
     session_hash = hashlib.sha256(session_token.encode()).hexdigest()[:16]
@@ -240,7 +246,10 @@ async def logout(request: Request) -> Response:
         user_data = sessions.validate(session_token)
         if user_data:
             username = user_data.get("username", "unknown")
-            sessions.revoke(session_token)
+        # Revoke even when the session does not validate: validate() fails
+        # closed while the DB is unreachable, but the Redis session must not
+        # outlive the logout and become valid again once the DB is back.
+        sessions.revoke(session_token)
 
     client_ip = _get_client_ip(request)
     log_logout(username, client_ip)

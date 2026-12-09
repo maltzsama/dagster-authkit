@@ -183,3 +183,83 @@ class TestCsrfDoubleSubmit:
         assert "error=" not in location.replace("/auth/login?", ""), (
             f"Expected success redirect, got: {location}"
         )
+
+    @pytest.mark.asyncio
+    async def test_process_login_shows_error_when_no_session_can_be_created(self):
+        """A session that cannot get its version is refused; the user gets
+        the login page with an error instead of a bare 500."""
+        from dagster_authkit.api.routes import process_login
+        from dagster_authkit.auth.session import SessionVersionUnavailableError
+
+        token = _generate_csrf_token()
+        request = MagicMock()
+        request.form = AsyncMock(
+            return_value={
+                "username": "admin",
+                "password": "admin",
+                "csrf_token": token,
+                "next": "/",
+            }
+        )
+        request.cookies = {"csrf_token": token}
+        request.client.host = "127.0.0.1"
+
+        with (
+            patch("dagster_authkit.api.routes.get_rate_limiter") as mock_rl,
+            patch("dagster_authkit.api.routes.get_backend") as mock_get_backend,
+            patch("dagster_authkit.api.routes.sessions") as mock_sessions,
+        ):
+            mock_rl.return_value.check_and_record.return_value = (False, 1)
+            mock_get_backend.return_value.authenticate.return_value = MagicMock(
+                to_dict=MagicMock(return_value={"username": "admin", "role": "ADMIN"})
+            )
+            mock_sessions.create.side_effect = SessionVersionUnavailableError("db down")
+
+            response = await process_login(request)
+
+        assert response.status_code == 302
+        assert "error=System+error." in response.headers.get("location", "")
+        assert "set-cookie" not in response.headers
+
+
+class TestLogout:
+    """Verifies that logout ends the presented session."""
+
+    @staticmethod
+    def request_with_session(token):
+        from dagster_authkit.utils.config import config
+
+        request = MagicMock()
+        request.cookies = {config.SESSION_COOKIE_NAME: token}
+        request.client.host = "127.0.0.1"
+        return request
+
+    @pytest.mark.asyncio
+    async def test_logout_revokes_valid_session(self, monkeypatch):
+        from dagster_authkit.api.routes import logout
+
+        monkeypatch.setattr("dagster_authkit.api.routes.config.AUTH_BACKEND", "sql")
+        with patch("dagster_authkit.api.routes.sessions") as mock_sessions:
+            mock_sessions.validate.return_value = {"username": "admin"}
+            response = await logout(self.request_with_session("tok"))
+
+        mock_sessions.revoke.assert_called_once_with("tok")
+        assert response.status_code == 302
+
+    @pytest.mark.asyncio
+    async def test_logout_revokes_session_that_does_not_validate(self, monkeypatch):
+        """validate() fails closed while the DB is down; the stored session
+        must still be revoked, or it becomes valid again once the DB is back."""
+        from dagster_authkit.api.routes import logout
+
+        monkeypatch.setattr("dagster_authkit.api.routes.config.AUTH_BACKEND", "sql")
+        with (
+            patch("dagster_authkit.api.routes.sessions") as mock_sessions,
+            patch("dagster_authkit.api.routes.log_logout") as mock_log,
+        ):
+            mock_sessions.validate.return_value = None
+            response = await logout(self.request_with_session("tok"))
+
+        mock_sessions.revoke.assert_called_once_with("tok")
+        assert mock_log.call_args[0][0] == "unknown"
+        assert response.status_code == 302
