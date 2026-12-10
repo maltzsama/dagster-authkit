@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [1.3.1](https://github.com/maltzsama/dagster-authkit/compare/v1.3.0...v1.3.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **ldap:** issue 48 - follow ups from PR [#37](https://github.com/maltzsama/dagster-authkit/issues/37) ([11df311](https://github.com/maltzsama/dagster-authkit/commit/11df31198bd27b208fbb487a7f4e19edd0eebde8))
+* **ldap:** issue 48 - follow ups from PR [#37](https://github.com/maltzsama/dagster-authkit/issues/37) ([bb50910](https://github.com/maltzsama/dagster-authkit/commit/bb509102c239f0937eebd4524119cf15f06f9944))
+* list_users transient failure handling ([b404f4b](https://github.com/maltzsama/dagster-authkit/commit/b404f4b87600e48020c8d5975f3ef31e2738c158))
+
 ## [1.3.0](https://github.com/maltzsama/dagster-authkit/compare/v1.2.0...v1.3.0) (2026-12-09)
 
 
