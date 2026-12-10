@@ -9,6 +9,8 @@ Covers:
 - ensure authenticate and get_user raise NotImplementedError
 """
 
+import logging
+
 import pytest
 
 from dagster_authkit.auth.backends.base import Role
@@ -236,3 +238,60 @@ class TestProxyAuthBackend:
     def test_change_role_raises_not_implemented(self, backend):
         with pytest.raises(NotImplementedError):
             backend.change_role("user", Role.ADMIN)
+
+
+class TestProxyAuthLogging:
+    """Per-request proxy auth logs must not expose email or groups at INFO+."""
+
+    LOGGER = "dagster_authkit.auth.backends.proxy"
+    EMAIL = "john.secret@company.com"
+    GROUPS = "dagster-admins|payroll-team"
+
+    @pytest.fixture
+    def backend(self):
+        return ProxyAuthBackend(
+            {
+                "DAGSTER_AUTH_PROXY_USER_HEADER": "Remote-User",
+                "DAGSTER_AUTH_PROXY_GROUPS_HEADER": "Remote-Groups",
+                "DAGSTER_AUTH_PROXY_EMAIL_HEADER": "Remote-Email",
+                "DAGSTER_AUTH_PROXY_NAME_HEADER": "Remote-Name",
+                "DAGSTER_AUTH_PROXY_GROUP_PATTERN": "dagster-{role}",
+            }
+        )
+
+    def _assert_no_pii(self, records, groups=("dagster-admins", "payroll-team")):
+        for rec in records:
+            if rec.levelno < logging.INFO:
+                continue
+            msg = rec.getMessage().lower()
+            assert self.EMAIL not in msg, rec.getMessage()
+            for g in groups:
+                assert g not in msg, rec.getMessage()
+
+    def test_successful_auth_logs_no_pii_at_info(self, backend, caplog):
+        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        user = backend.get_user_from_headers(
+            {"Remote-User": "john", "Remote-Groups": self.GROUPS, "Remote-Email": self.EMAIL}
+        )
+        assert user.role == Role.ADMIN
+
+        self._assert_no_pii(caplog.records)
+        # Detail is still available at DEBUG (proves records are captured).
+        debug_text = " ".join(
+            r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
+        )
+        assert self.EMAIL in debug_text
+        assert "payroll-team" in debug_text
+
+    def test_no_group_match_logs_no_groups_at_info(self, backend, caplog):
+        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        user = backend.get_user_from_headers(
+            {
+                "Remote-User": "john",
+                "Remote-Groups": "payroll-team|hr-secret",
+                "Remote-Email": self.EMAIL,
+            }
+        )
+        assert user.role == Role.VIEWER
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
+        self._assert_no_pii(caplog.records, groups=("payroll-team", "hr-secret"))
