@@ -850,25 +850,35 @@ class LDAPAuthBackend(AuthBackend):
             domain_sid = sid_str.rsplit("-", 1)[0]
             group_sid_bytes = self._sid_str_to_bytes(f"{domain_sid}-{primary_group_id}")
 
-            status, _, response, _ = conn.search(
+            status, result, response, _ = conn.search(
                 search_base=self._get_domain_base_dn(),
                 search_filter=f"(objectSid={escape_bytes(group_sid_bytes)})",
                 search_scope=SUBTREE,
                 attributes=[],
                 size_limit=1,
             )
-            if status and response:
-                dn = response[0]["dn"]
+            entries = [e for e in (response or []) if self._is_search_entry(e)]
+            if entries:
+                dn = entries[0]["dn"]
                 if cache_key is not None and primary_group_cache is not None:
                     primary_group_cache[cache_key] = dn
                 return dn
-            if cache_key is not None and primary_group_cache is not None:
+
+            # Cache only when the directory positively reports no matching group.
+            # Transient errors (e.g. busy) must not be cached so a later user with the
+            # same key can retry during list_users.
+            confirmed_empty = False
+            if status:
+                confirmed_empty = not entries
+            elif isinstance(result, dict):
+                description = result.get("description")
+                if description == "success" or result.get("result") == 0:
+                    confirmed_empty = True
+            if confirmed_empty and cache_key is not None and primary_group_cache is not None:
                 primary_group_cache[cache_key] = None
             return None
         except Exception as e:
             logger.warning(f"LDAP: Failed to resolve primary group: {e}")
-            if cache_key is not None and primary_group_cache is not None:
-                primary_group_cache[cache_key] = None
             return None
         finally:
             # conn may still be None here if opening it (above) is what raised.

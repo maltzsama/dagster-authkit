@@ -671,6 +671,67 @@ class TestPrimaryGroupMembership:
         ]
         assert len(primary_searches) == 1
 
+    def test_primary_group_cache_skips_transient_lookup_failures(self, fake_ldap3):
+        """A busy/transient primary-group lookup must not cache None; a later user with
+        the same (domain_sid, primaryGroupID) should retry the directory lookup."""
+        backend = make_backend(
+            AD_CONFIG,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true",
+        )
+        conn = fake_ldap3["connection"]
+        user_attrs = {
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+        }
+        entries = [
+            {"dn": "cn=u1,dc=example,dc=com", "attributes": {"cn": ["u1"], **user_attrs}},
+            {"dn": "cn=u2,dc=example,dc=com", "attributes": {"cn": ["u2"], **user_attrs}},
+        ]
+        list_search = (True, [], entries, [])
+        busy_lookup = (False, {"result": 51, "description": "busy"}, [], [])
+        primary_lookup = (True, [], [{"dn": AD_VIEWERS}], [])
+        conn.search.side_effect = [list_search, busy_lookup, primary_lookup]
+
+        users = backend.list_users()
+        assert len(users) == 1
+        primary_searches = [
+            c
+            for c in conn.search.call_args_list
+            if c.kwargs.get("search_filter", "").startswith("(objectSid=")
+        ]
+        assert len(primary_searches) == 2
+
+    def test_primary_group_confirmed_empty_is_cached(self, fake_ldap3):
+        """When the directory succeeds but reports no primary group, cache None so peers
+        with the same key do not repeat the lookup."""
+        backend = make_backend(
+            AD_CONFIG,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true",
+        )
+        conn = fake_ldap3["connection"]
+        user_attrs = {
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+        }
+        entries = [
+            {"dn": "cn=u1,dc=example,dc=com", "attributes": {"cn": ["u1"], **user_attrs}},
+            {"dn": "cn=u2,dc=example,dc=com", "attributes": {"cn": ["u2"], **user_attrs}},
+        ]
+        list_search = (True, [], entries, [])
+        empty_lookup = (True, [], [], [])
+        conn.search.side_effect = [list_search, empty_lookup]
+
+        users = backend.list_users()
+        assert len(users) == 0
+        primary_searches = [
+            c
+            for c in conn.search.call_args_list
+            if c.kwargs.get("search_filter", "").startswith("(objectSid=")
+        ]
+        assert len(primary_searches) == 1
+
     def test_object_sid_as_formatted_string_is_resolved(self, fake_ldap3):
         """ldap3 returns objectSid as an already-formatted "S-1-5-..." string when the AD
         schema is loaded, not as raw bytes. Encoding that text as latin-1 (treating it as
