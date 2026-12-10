@@ -616,18 +616,60 @@ class TestPrimaryGroupMembership:
         assert role is None
         conn.search.assert_not_called()
 
-    def test_skipped_when_regular_membership_already_resolves_role(self, fake_ldap3):
-        """No extra directory round trip when memberOf alone already decides a role."""
+    def test_skipped_when_member_of_already_yields_admin(self, fake_ldap3):
+        """No primary-group directory round trip when memberOf already yields ADMIN."""
         backend = make_backend(AD_CONFIG)
         conn = fake_ldap3["connection"]
         attrs = {
-            "memberOf": [AD_EDITORS],
+            "memberOf": [AD_ADMINS],
             "objectSid": USER_SID_BYTES,
             "primaryGroupID": DOMAIN_USERS_RID,
         }
         role = backend._determine_role(USER_DN, attrs, conn=conn)
-        assert role == Role.EDITOR
+        assert role == Role.ADMIN
         conn.search.assert_not_called()
+
+    def test_primary_group_can_outrank_member_of(self, fake_ldap3):
+        """Highest matching role must consider AD primary group as well as memberOf."""
+        backend = make_backend(AD_CONFIG)
+        conn = fake_ldap3["connection"]
+        conn.search.return_value = (True, [], [{"dn": AD_ADMINS}], [])
+        attrs = {
+            "memberOf": [AD_VIEWERS],
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+        }
+        role = backend._determine_role(USER_DN, attrs, conn=conn, service_conn=conn)
+        assert role == Role.ADMIN
+
+    def test_primary_group_cache_reused_across_users(self, fake_ldap3):
+        """list_users should resolve each distinct (domain_sid, primaryGroupID) once."""
+        backend = make_backend(
+            AD_CONFIG,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true",
+        )
+        conn = fake_ldap3["connection"]
+        user_attrs = {
+            "objectSid": USER_SID_BYTES,
+            "primaryGroupID": DOMAIN_USERS_RID,
+            "memberOf": ["CN=Unmapped,DC=example,DC=com"],
+        }
+        entries = [
+            {"dn": "cn=u1,dc=example,dc=com", "attributes": {"cn": ["u1"], **user_attrs}},
+            {"dn": "cn=u2,dc=example,dc=com", "attributes": {"cn": ["u2"], **user_attrs}},
+        ]
+        list_search = (True, [], entries, [])
+        primary_lookup = (True, [], [{"dn": AD_VIEWERS}], [])
+        conn.search.side_effect = [list_search, primary_lookup]
+
+        users = backend.list_users()
+        assert len(users) == 2
+        primary_searches = [
+            c
+            for c in conn.search.call_args_list
+            if c.kwargs.get("search_filter", "").startswith("(objectSid=")
+        ]
+        assert len(primary_searches) == 1
 
     def test_object_sid_as_formatted_string_is_resolved(self, fake_ldap3):
         """ldap3 returns objectSid as an already-formatted "S-1-5-..." string when the AD
@@ -967,6 +1009,14 @@ class TestExplicitGroups:
         # not match.
         different_dn = "CN=Ops,East,OU=Groups,DC=example,DC=com"
         assert backend._determine_role(USER_DN, {"memberOf": [different_dn]}) == Role.VIEWER
+
+    def test_utf8_hex_escapes_decode_to_unicode_literal(self):
+        """Multi-byte UTF-8 hex escapes (e.g. ``\\c3\\bc`` for ü) must match the plain Unicode form."""
+        plain = "CN=Müller,OU=Groups,DC=example,DC=com"
+        hex_escaped = r"CN=M\C3\BCller,OU=Groups,DC=example,DC=com"
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=plain)
+        assert backend._determine_role(USER_DN, {"memberOf": [hex_escaped]}) == Role.ADMIN
+        assert backend._norm_dn(hex_escaped) == backend._norm_dn(plain)
 
     def test_interior_escaped_space_matches_a_literal_interior_space(self):
         """RFC 4514 never requires escaping an *interior* space, so an escaped one

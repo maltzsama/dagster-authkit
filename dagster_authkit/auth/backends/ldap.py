@@ -11,7 +11,7 @@ Uses ldap3 (pure Python, thread-safe, cross-platform).
 
 import logging
 import struct
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from dagster_authkit.auth.backends.base import AuthBackend, AuthUser, Role
 
@@ -431,7 +431,9 @@ class LDAPAuthBackend(AuthBackend):
         (``\\,``) or as a two-digit hex escape (``\\2c``); both normalise to the same
         canonical escaped token (``\\2c``) so that, e.g., a group DN configured with a
         literal escape still matches a ``memberOf`` value the directory serialises using
-        the hex form (or vice-versa).
+        the hex form (or vice-versa). Consecutive ``\\XX`` hex escapes that form valid
+        UTF-8 (e.g. ``\\c3\\bc`` for ``ü``) decode to the same Unicode literal as an
+        unescaped character in the DN.
 
         Escaped DN-special characters (``, = + < > # ; "`` ``\\`` and space) are kept in
         that canonical *escaped* form instead of being unescaped to their raw literal:
@@ -479,11 +481,49 @@ class LDAPAuthBackend(AuthBackend):
             ch = s[i]
             if ch == "\\" and i + 1 < n:
                 if i + 2 < n and s[i + 1] in hexdigits and s[i + 2] in hexdigits:
-                    # \XX hex-escaped byte (ASCII range only; a non-ASCII hex escape is
-                    # left as-is rather than mis-decoded).
                     code = int(s[i + 1 : i + 3], 16)
-                    literal = chr(code) if code < 128 else None
-                    escape_len = 3
+                    if code < 0x80:
+                        literal = chr(code)
+                        escape_len = 3
+                    elif 0xC0 <= code < 0xF8:
+                        if code < 0xE0:
+                            need = 2
+                        elif code < 0xF0:
+                            need = 3
+                        else:
+                            need = 4
+                        byte_vals = [code]
+                        j = i + 3
+                        while len(byte_vals) < need and j + 2 < n:
+                            if s[j] != "\\" or s[j + 1] not in hexdigits or s[j + 2] not in hexdigits:
+                                break
+                            byte_vals.append(int(s[j + 1 : j + 3], 16))
+                            j += 3
+                        if len(byte_vals) == need:
+                            try:
+                                utf8_literal = bytes(byte_vals).decode("utf-8")
+                            except UnicodeDecodeError:
+                                utf8_literal = None
+                        else:
+                            utf8_literal = None
+                        if utf8_literal is not None:
+                            for utf8_ch in utf8_literal:
+                                if utf8_ch == " " and component_has_content and not _only_padding_ahead(j):
+                                    out.append(utf8_ch)
+                                    component_has_content = True
+                                elif utf8_ch in specials:
+                                    out.append("\\%02x" % ord(utf8_ch))
+                                    component_has_content = True
+                                else:
+                                    out.append(utf8_ch)
+                                    component_has_content = True
+                            i = j
+                            continue
+                        literal = None
+                        escape_len = 3
+                    else:
+                        literal = None
+                        escape_len = 3
                 else:
                     # \<char> -> canonical escaped token for DN-specials, literal
                     # char (backslash dropped) otherwise.
@@ -531,6 +571,7 @@ class LDAPAuthBackend(AuthBackend):
         conn=None,
         group_members: Optional[Dict[str, List[str]]] = None,
         service_conn=None,
+        primary_group_cache: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
     ) -> Optional[Role]:
         """
         Determine the user's role.
@@ -548,7 +589,9 @@ class LDAPAuthBackend(AuthBackend):
         Returns ``None`` only when ``require_group`` is set and the user is in none of the
         mapped groups; otherwise falls back to VIEWER.
         """
-        role = self._match_role(user_dn, attrs, conn, group_members, service_conn)
+        role = self._match_role(
+            user_dn, attrs, conn, group_members, service_conn, primary_group_cache
+        )
         if role is not None:
             return role
 
@@ -558,6 +601,19 @@ class LDAPAuthBackend(AuthBackend):
 
         logger.warning(f"LDAP: No group match found for {user_dn}. Defaulting to VIEWER.")
         return Role.VIEWER
+
+    def _primary_group_cache_key(self, attrs: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        """Cache key ``(domain_sid, primaryGroupID)`` for AD primary-group DN lookups."""
+        object_sid = self._first_raw_value(attrs, "objectSid")
+        primary_group_id = self._first_raw_value(attrs, "primaryGroupID")
+        if not object_sid or primary_group_id is None:
+            return None
+        if isinstance(object_sid, str):
+            sid_str = object_sid
+        else:
+            sid_str = self._sid_bytes_to_str(bytes(object_sid))
+        domain_sid = sid_str.rsplit("-", 1)[0]
+        return (domain_sid, str(primary_group_id))
 
     def _role_from_member_of(self, member_of: List[str]) -> Optional[Role]:
         """Highest role whose mapped group(s) appear in the (already-normalised) ``member_of``."""
@@ -575,6 +631,7 @@ class LDAPAuthBackend(AuthBackend):
         conn=None,
         group_members: Optional[Dict[str, List[str]]] = None,
         service_conn=None,
+        primary_group_cache: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
     ) -> Optional[Role]:
         """Highest role the user qualifies for, or ``None`` if no group/attribute matches."""
         has_group_config = bool(self.explicit_groups or self.group_mappings)
@@ -582,7 +639,9 @@ class LDAPAuthBackend(AuthBackend):
         if has_group_config and self.nested_groups:
             # Ask the directory per mapped group; transitive membership is resolved server-side.
             # Errors propagate on purpose: a failed lookup must not silently change a role.
-            role = self._match_role_nested(user_dn, attrs, service_conn=service_conn)
+            role = self._match_role_nested(
+                user_dn, attrs, service_conn=service_conn, primary_group_cache=primary_group_cache
+            )
             if role is not None:
                 logger.info(f"LDAP: Role {role.name} assigned to {user_dn} (nested)")
                 return role
@@ -605,22 +664,26 @@ class LDAPAuthBackend(AuthBackend):
                     )
                     member_of = [self._norm_dn(m) for m in self._get_user_groups_manually(user_dn)]
 
-            # 3. Check group mappings (case/whitespace-insensitive), highest role first
-            role = self._role_from_member_of(member_of)
-
-            # 3b. Active Directory's *primary* group (e.g. "Domain Users") is reported by
-            # neither memberOf nor the reverse search above. Only resolve it when the
-            # regular memberships didn't already decide a role, to avoid an extra
-            # directory round trip on the common path. Always resolved with a
-            # service-bound connection (``service_conn``, opening a dedicated one if
-            # necessary) rather than ``conn``, which from ``authenticate`` is bound as
-            # the end user and may not have permission to read the mapped groups —
-            # otherwise login could disagree with ``get_user`` for the same user.
-            if role is None:
-                primary_group_dn = self._resolve_primary_group_dn(attrs, service_conn)
+            # 3. Active Directory's *primary* group (e.g. "Domain Users") is reported by
+            # neither memberOf nor the reverse search above. Merge it into the candidate
+            # set so the highest matching role wins across direct and primary membership.
+            # Skip the directory lookup only when memberOf already yields ADMIN (nothing
+            # higher is possible from groups). Always resolved with a service-bound
+            # connection (``service_conn``, opening a dedicated one if necessary) rather
+            # than ``conn``, which from ``authenticate`` is bound as the end user and may
+            # not have permission to read the mapped groups — otherwise login could
+            # disagree with ``get_user`` for the same user.
+            role_from_member_of = self._role_from_member_of(member_of)
+            if role_from_member_of != Role.ADMIN:
+                primary_group_dn = self._resolve_primary_group_dn(
+                    attrs, service_conn, primary_group_cache
+                )
                 if primary_group_dn:
-                    member_of.append(self._norm_dn(primary_group_dn))
-                    role = self._role_from_member_of(member_of)
+                    primary_norm = self._norm_dn(primary_group_dn)
+                    if primary_norm not in member_of:
+                        member_of.append(primary_norm)
+
+            role = self._role_from_member_of(member_of)
 
             if role is not None:
                 logger.info(f"LDAP: Role {role.name} assigned to {user_dn}")
@@ -638,7 +701,11 @@ class LDAPAuthBackend(AuthBackend):
         return None
 
     def _match_role_nested(
-        self, user_dn: str, attrs: Dict[str, List[str]], service_conn=None
+        self,
+        user_dn: str,
+        attrs: Dict[str, List[str]],
+        service_conn=None,
+        primary_group_cache: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
     ) -> Optional[Role]:
         """
         Check each mapped group with the AD LDAP_MATCHING_RULE_IN_CHAIN, highest role first.
@@ -671,7 +738,9 @@ class LDAPAuthBackend(AuthBackend):
 
             # Active Directory's *primary* group is never reported by the
             # LDAP_MATCHING_RULE_IN_CHAIN matching rule, so resolve and check it separately.
-            primary_group_dn = self._resolve_primary_group_dn(attrs, service_conn=conn)
+            primary_group_dn = self._resolve_primary_group_dn(
+                attrs, service_conn=conn, primary_group_cache=primary_group_cache
+            )
             if primary_group_dn:
                 for role in self._ROLE_PRIORITY:
                     for group_dn in self._groups_for(role):
@@ -719,7 +788,10 @@ class LDAPAuthBackend(AuthBackend):
         return data
 
     def _resolve_primary_group_dn(
-        self, attrs: Dict[str, Any], service_conn=None
+        self,
+        attrs: Dict[str, Any],
+        service_conn=None,
+        primary_group_cache: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
     ) -> Optional[str]:
         """
         Resolve Active Directory's *primary* group from ``objectSid`` + ``primaryGroupID``.
@@ -741,6 +813,11 @@ class LDAPAuthBackend(AuthBackend):
         this call only, so every role lookup resolves the primary group with the same
         directory identity.
         """
+        cache_key = self._primary_group_cache_key(attrs)
+        if cache_key is not None and primary_group_cache is not None:
+            if cache_key in primary_group_cache:
+                return primary_group_cache[cache_key]
+
         object_sid = self._first_raw_value(attrs, "objectSid")
         primary_group_id = self._first_raw_value(attrs, "primaryGroupID")
         if not object_sid or primary_group_id is None:
@@ -781,10 +858,17 @@ class LDAPAuthBackend(AuthBackend):
                 size_limit=1,
             )
             if status and response:
-                return response[0]["dn"]
+                dn = response[0]["dn"]
+                if cache_key is not None and primary_group_cache is not None:
+                    primary_group_cache[cache_key] = dn
+                return dn
+            if cache_key is not None and primary_group_cache is not None:
+                primary_group_cache[cache_key] = None
             return None
         except Exception as e:
             logger.warning(f"LDAP: Failed to resolve primary group: {e}")
+            if cache_key is not None and primary_group_cache is not None:
+                primary_group_cache[cache_key] = None
             return None
         finally:
             # conn may still be None here if opening it (above) is what raised.
@@ -981,6 +1065,7 @@ class LDAPAuthBackend(AuthBackend):
                     and any(not entry.get("attributes", {}).get("memberOf") for entry in response)
                 )
                 group_members = self._build_membership_index(conn) if needs_group_index else None
+                primary_group_cache: Dict[Tuple[str, str], Optional[str]] = {}
 
                 for entry in response:
                     raw_attrs = entry.get("attributes", {})
@@ -994,6 +1079,7 @@ class LDAPAuthBackend(AuthBackend):
                         conn,
                         group_members=group_members,
                         service_conn=conn,
+                        primary_group_cache=primary_group_cache,
                     )
                     if role is None:
                         continue
