@@ -124,11 +124,27 @@ class DagsterAuthMiddleware:
     async def _handle_websocket(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "/")
 
-        if self._is_public_path(path):
+        # Like HTTP, proxy mode has no public paths: every connection must come
+        # from a trusted proxy, otherwise /auth/* and /static/* would bypass it.
+        if self._is_public_path(path) and not self.is_proxy_mode:
             await self.app(scope, receive, send)
             return
 
         if self.is_proxy_mode:
+            # Same trust check as HTTP: proxy auth headers are only honoured
+            # when the connection comes from a trusted proxy IP. Without this
+            # any client that can reach the pod could spoof the headers.
+            client = scope.get("client")
+            client_ip = client[0] if client else None
+            if not self._is_trusted_proxy_ip(client_ip):
+                await send(
+                    {
+                        "type": "websocket.close",
+                        "code": _WS_CLOSE_UNAUTHORIZED,
+                        "reason": "Untrusted proxy",
+                    }
+                )
+                return
             user = self._get_user_from_ws_scope(scope)
         else:
             user = self._get_authenticated_user_from_scope(scope)
@@ -502,12 +518,27 @@ class DagsterAuthMiddleware:
         return path in self.PUBLIC_PATHS or any(path.startswith(p) for p in self.PUBLIC_PREFIXES)
 
     def _is_request_from_trusted_proxy(self, request: Request) -> bool:
+        client_ip = request.client.host if request.client else None
+        return self._is_trusted_proxy_ip(client_ip)
+
+    @staticmethod
+    def _is_trusted_proxy_ip(client_ip: Optional[str]) -> bool:
+        """
+        Shared proxy trust check for HTTP and WebSocket connections.
+
+        Args:
+            client_ip: Peer IP of the connection (ASGI ``scope["client"][0]``),
+                       or None when it cannot be determined.
+
+        Returns:
+            True if the peer is a trusted proxy (or TRUST_ALL is set and no
+            trusted IPs are configured), False otherwise.
+        """
         trusted = config.DAGSTER_AUTH_PROXY_TRUSTED_IPS
         if not trusted:
             # No IPs configured -- config validation prevents this unless
             # TRUST_ALL is explicitly set (opt-in to the insecure default).
             return config.DAGSTER_AUTH_PROXY_TRUST_ALL
-        client_ip = request.client.host if request.client else None
         if client_ip is None:
             logger.warning("Cannot determine client IP for proxy trust check")
             return False

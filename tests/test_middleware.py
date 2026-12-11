@@ -153,6 +153,112 @@ class TestWebSocket:
 
         assert app_called
 
+    @staticmethod
+    def _proxy_ws_scope(client):
+        scope = {
+            "type": "websocket",
+            "path": "/graphql",
+            "headers": [
+                (b"x-authentik-username", b"mallory"),
+                (b"x-authentik-groups", b"admins"),
+            ],
+            "query_string": b"",
+        }
+        if client is not None:
+            scope["client"] = client
+        return scope
+
+    async def _run_proxy_ws(self, client, trusted_ips, trust_all=False, path="/graphql"):
+        """Run _handle_websocket in proxy mode; return (app_called, sent, backend)."""
+        app_called = False
+        sent = []
+
+        async def mock_app(scope, receive, send):
+            nonlocal app_called
+            app_called = True
+
+        async def send_fn(message):
+            sent.append(message)
+
+        mock_backend = MagicMock()
+        mock_backend.get_user_from_headers.return_value = AuthUser(
+            username="mallory", role=Role.ADMIN, email="m@c.com"
+        )
+
+        with (
+            patch.object(config, "AUTH_BACKEND", "proxy"),
+            patch.object(config, "DAGSTER_AUTH_PROXY_TRUSTED_IPS", frozenset(trusted_ips)),
+            patch.object(config, "DAGSTER_AUTH_PROXY_TRUST_ALL", trust_all),
+            patch("dagster_authkit.core.middleware.get_backend", return_value=mock_backend),
+        ):
+            mw = DagsterAuthMiddleware(mock_app)
+            scope = self._proxy_ws_scope(client)
+            scope["path"] = path
+            await mw._handle_websocket(scope, None, send_fn)
+
+        return app_called, sent, mock_backend
+
+    @pytest.mark.asyncio
+    async def test_proxy_mode_untrusted_ip_closes_4001(self):
+        """Spoofed proxy headers over WS from an untrusted IP must be rejected."""
+        app_called, sent, backend = await self._run_proxy_ws(("172.18.0.99", 40000), {"172.18.0.2"})
+
+        assert not app_called
+        assert sent == [{"type": "websocket.close", "code": 4001, "reason": "Untrusted proxy"}]
+        # Headers must not even be parsed when the peer is untrusted.
+        backend.get_user_from_headers.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/static/app.js", "/auth/login", "/auth/anything"])
+    async def test_proxy_mode_public_path_untrusted_ip_closes_4001(self, path):
+        """Proxy mode has no public WS paths: an untrusted peer is rejected everywhere."""
+        app_called, sent, backend = await self._run_proxy_ws(
+            ("172.18.0.99", 40000), {"172.18.0.2"}, path=path
+        )
+
+        assert not app_called
+        assert sent == [{"type": "websocket.close", "code": 4001, "reason": "Untrusted proxy"}]
+        backend.get_user_from_headers.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_proxy_mode_missing_client_closes_4001(self):
+        """WS without scope['client'] cannot be verified and must be rejected."""
+        app_called, sent, _ = await self._run_proxy_ws(None, {"172.18.0.2"})
+
+        assert not app_called
+        assert sent[0]["code"] == 4001
+
+    @pytest.mark.asyncio
+    async def test_proxy_mode_trusted_ip_passes(self):
+        """WS from a trusted proxy IP with valid headers should pass through."""
+        app_called, sent, backend = await self._run_proxy_ws(
+            ("172.18.0.2", 40000), {"172.18.0.2", "10.0.0.1"}
+        )
+
+        assert app_called
+        assert sent == []
+        backend.get_user_from_headers.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_proxy_mode_trust_all_passes_any_ip(self):
+        """TRUST_ALL with no trusted IPs keeps the HTTP semantics for WS."""
+        app_called, sent, _ = await self._run_proxy_ws(
+            ("192.168.1.1", 40000), set(), trust_all=True
+        )
+
+        assert app_called
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_proxy_mode_trust_all_ignored_when_ips_set(self):
+        """As for HTTP, TRUST_ALL does not override an explicit trusted IP list."""
+        app_called, sent, _ = await self._run_proxy_ws(
+            ("192.168.1.1", 40000), {"172.18.0.2"}, trust_all=True
+        )
+
+        assert not app_called
+        assert sent[0]["code"] == 4001
+
 
 # ---------------------------------------------------------------------------
 # HTTP Routing
@@ -1396,6 +1502,26 @@ class TestHelpers:
             request.client = None
             with patch.object(config, "DAGSTER_AUTH_PROXY_TRUST_ALL", True):
                 assert mw._is_request_from_trusted_proxy(request) is True
+
+    def test_is_trusted_proxy_ip_shared_helper(self):
+        """HTTP and WS share one IP-level trust check."""
+        with (
+            patch.object(config, "DAGSTER_AUTH_PROXY_TRUSTED_IPS", frozenset({"10.0.0.1"})),
+            patch.object(config, "DAGSTER_AUTH_PROXY_TRUST_ALL", False),
+        ):
+            assert DagsterAuthMiddleware._is_trusted_proxy_ip("10.0.0.1") is True
+            assert DagsterAuthMiddleware._is_trusted_proxy_ip("10.0.0.2") is False
+            assert DagsterAuthMiddleware._is_trusted_proxy_ip(None) is False
+
+    def test_is_request_from_trusted_proxy_delegates_to_ip_helper(self):
+        mw = DagsterAuthMiddleware(MagicMock())
+        request = MagicMock()
+        request.client.host = "10.0.0.7"
+        with patch.object(
+            DagsterAuthMiddleware, "_is_trusted_proxy_ip", return_value=True
+        ) as helper:
+            assert mw._is_request_from_trusted_proxy(request) is True
+        helper.assert_called_once_with("10.0.0.7")
 
 
 # ---------------------------------------------------------------------------
