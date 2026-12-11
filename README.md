@@ -294,6 +294,9 @@ Group DNs are compared case-insensitively, ignoring whitespace around `,` and `=
 | **LDAP** | `ldap3` library | **Experimental** | Active Directory / OpenLDAP. Community maintained. |
 | **Proxy** | Header-based | **Stable** | Authelia, OAuth2 Proxy, Traefik, Caddy. |
 | **OpenID Connect**| Header-based | **Experimental** | AuthKit supports OIDC providers (Google, GitHub, Okta, Keycloak) via **Authelia**| 
+
+**Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change deletes the user's Redis sessions right away and bumps the version, so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
+
 ---
 
 ## 🤖 Service Token (API clients)

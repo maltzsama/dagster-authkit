@@ -251,6 +251,60 @@ class TestPeeweeAuthBackendAuthentication:
         assert user.session_version == version_before
         assert user.to_dict()["session_version"] == version_before
 
+    @pytest.mark.parametrize(
+        "change, changed",
+        [
+            (
+                lambda be: be.change_password("atomicuser", "new-secret"),
+                lambda row: row[0] != row[3],
+            ),
+            (
+                lambda be: be.change_role("atomicuser", Role.ADMIN),
+                lambda row: row[1] != row[4],
+            ),
+            (
+                lambda be: be.delete_user("atomicuser"),
+                lambda row: not row[2],
+            ),
+        ],
+        ids=["change_password", "change_role", "delete_user"],
+    )
+    def test_account_change_and_version_bump_are_one_update(
+        self, backend, monkeypatch, change, changed
+    ):
+        """A login that reads the row between two statements must never see
+        the new credentials, role or state with the old session_version: its
+        session would be rejected right after it was issued."""
+        backend.add_user("atomicuser", "secret", Role.VIEWER)
+        before = UserTable.get(UserTable.username == "atomicuser")
+        ph = backend.db.param
+        select = (
+            f"SELECT password_hash, role, is_active, {ph}, {ph}, session_version "
+            f"FROM users WHERE username = {ph}"
+        )
+        params = (before.password_hash, before.role_value, "atomicuser")
+
+        real_execute_sql = backend.db.execute_sql
+        states = []
+
+        def execute_sql_and_snapshot(sql, *args, **kwargs):
+            cursor = real_execute_sql(sql, *args, **kwargs)
+            if sql.lstrip().upper().startswith("UPDATE"):
+                # What a concurrent login would read right after this statement.
+                states.append(real_execute_sql(select, params).fetchone())
+            return cursor
+
+        monkeypatch.setattr(backend.db, "execute_sql", execute_sql_and_snapshot)
+        change(backend)
+
+        assert states, "no UPDATE was observed"
+        # Neither half may be visible without the other: a change without the
+        # bump rejects the next login's session, a bump without the change
+        # lets a login with the old credentials or role keep its session.
+        for row in states:
+            assert changed(row) == (row[5] == before.session_version + 1)
+        assert changed(states[-1])
+
 
 class TestStoredSessionRevocation:
     """Verifies that session-invalidating operations also clear stateful
