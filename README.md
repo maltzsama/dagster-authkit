@@ -313,7 +313,7 @@ Group DNs are compared case-insensitively, ignoring whitespace around `,` and `=
 | **Proxy** | Header-based | **Stable** | Authelia, OAuth2 Proxy, Traefik, Caddy. |
 | **OpenID Connect**| Header-based | **Experimental** | AuthKit supports OIDC providers (Google, GitHub, Okta, Keycloak) via **Authelia**| 
 
-**Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change deletes the user's Redis sessions right away and bumps the version, so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
+**Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change bumps the version and deletes the user's Redis sessions right away (if the process making the change, the CLI included, has `DAGSTER_AUTH_REDIS_URL` set), so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
 
 ---
 
@@ -339,6 +339,17 @@ curl -H "Dagster-Cloud-Api-Token: $DAGSTER_AUTH_SERVICE_TOKEN" \
 ```
 
 The token goes through the same RBAC as any user, so a `VIEWER` token can run queries but every mutation is denied and audit-logged. It is a static, non-expiring credential: keep it at `VIEWER` unless the client really needs more. Session backends only (ignored in proxy mode); WebSocket subscriptions remain cookie-only.
+
+---
+
+## 📜 Logs
+
+Audit events are printed to stdout as one JSON object per line, whatever the log level.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_LOG_LEVEL` | `INFO` | Level of AuthKit's own logs. Details about who is signing in (proxy groups, email and full name; LDAP DNs and group lists) are logged only at `DEBUG`, so treat `DEBUG` output as personal data. |
+| `DAGSTER_AUTH_SHOW_SECRETS` | `false` | The startup summary redacts secrets and URL credentials. `true` prints them in plain text. |
 
 ---
 
