@@ -30,18 +30,9 @@ Dagster OSS has no auth. If you run it in a VPC or locally, anyone with the URL 
 
 ---
 
-## ✨ What's New in v1.0.0
+## ✨ What's New
 
-### ☸️ Helm Chart
-- **Production-ready Kubernetes chart** under `helm/dagster-authkit/`, synced with the application's config (env vars, secrets, image tag) and versioned automatically on each release.
-
-### 🔄 Automated CHANGELOG
-- **`CHANGELOG.md` is now auto-generated** on each release, alongside the version bump.
-- **RBAC deny-by-default** — unknown GraphQL mutations require `ADMIN` by default.
-
-### 🔐 Hardening & Fixes
-- **Rebuild of the fix backlog from v0.4.2** across CSRF (per-client double-submit), fail-closed GraphQL batches, token-gated `/auth/metrics`, Redis 6-compatible atomic rate limiting, LDAP connection cleanup, session revoked-token caps, and detection-layer Starlette `Middleware.cls` compatibility.
-- **Test coverage boosted** 44% → 52% (+98 tests: detection layer, rate limiter, metrics gate, CookieBackend, CLI, LDAP, middleware).
+See the [CHANGELOG](./CHANGELOG.md), generated on each release.
 
 ---
 
@@ -200,7 +191,7 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 | **Launcher** | Can launch runs and re-execute jobs, but cannot modify code/assets. |
 | **Viewer** | Read-only. Can view runs and assets. GraphQL mutations are blocked. |
 
-**How it works:** AuthKit analyzes GraphQL queries using the official GraphQL parser to accurately identify mutations and block unauthorized actions.
+**How it works:** AuthKit analyzes GraphQL queries using the official GraphQL parser to accurately identify mutations and block unauthorized actions. Mutations AuthKit does not know require `ADMIN` by default (`DAGSTER_AUTH_UNKNOWN_MUTATION_ROLE`).
 
 ---
 
