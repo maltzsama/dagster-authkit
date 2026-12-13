@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM python:3.11-slim AS builder
+FROM python:3.13-slim AS builder
 
 # Extras installed into the image. The default is what the published image
 # ships with; override to build a slimmer one (e.g. --build-arg EXTRAS=sqlite).
@@ -21,7 +21,7 @@ RUN pip install --upgrade pip && \
     pip install ".[${EXTRAS}]" --prefix=/install
 
 # Stage 2: Runtime
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 
