@@ -187,6 +187,7 @@ class AuthConfig:
             os.getenv("DAGSTER_AUTH_LDAP_REQUIRE_GROUP", "false").lower() == "true"
         )
         self.DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE")
+        self.DAGSTER_AUTH_LDAP_TIMEOUT = os.getenv("DAGSTER_AUTH_LDAP_TIMEOUT", "10")
 
         # Run attribution (tags runs and backfills with the launching user). Opt-in: off by
         # default, and the tag key defaults outside the `dagster/` namespace reserved for

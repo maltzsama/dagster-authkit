@@ -1576,3 +1576,46 @@ class TestSearchReferrals:
 
         assert make_backend()._find_user_dn("jdoe") is None
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+# ---------------------------------------------------------------------------
+# DAGSTER_AUTH_LDAP_TIMEOUT
+# ---------------------------------------------------------------------------
+
+
+class TestTimeoutSetting:
+    def test_loaded_from_the_environment(self, monkeypatch):
+        from dagster_authkit.utils.config import AuthConfig
+
+        monkeypatch.setenv("DAGSTER_AUTH_SECRET_KEY", "x" * 32)
+        monkeypatch.setenv("DAGSTER_AUTH_LDAP_TIMEOUT", "3")
+        cfg = AuthConfig().__dict__
+        cfg.update(MINIMAL_CONFIG)
+
+        assert LDAPAuthBackend(cfg)._get_timeout() == 3
+
+    def test_default_when_unset(self, monkeypatch):
+        from dagster_authkit.utils.config import AuthConfig
+
+        monkeypatch.setenv("DAGSTER_AUTH_SECRET_KEY", "x" * 32)
+        monkeypatch.delenv("DAGSTER_AUTH_LDAP_TIMEOUT", raising=False)
+        cfg = AuthConfig().__dict__
+        cfg.update(MINIMAL_CONFIG)
+
+        assert LDAPAuthBackend(cfg)._get_timeout() == 10
+
+    def test_applies_to_the_server_connect(self, fake_ldap3):
+        make_backend(DAGSTER_AUTH_LDAP_TIMEOUT="3")
+
+        assert fake_ldap3["server_cls"].call_args.kwargs["connect_timeout"] == 3
+
+    def test_applies_to_every_connection(self, fake_ldap3):
+        fake_ldap3["connection"].search.return_value = (True, {}, [], None)
+        backend = make_backend(DAGSTER_AUTH_LDAP_TIMEOUT="3")
+
+        backend._get_user_groups_manually("cn=jdoe,dc=example,dc=com")
+        backend.list_users()
+
+        calls = fake_ldap3["ldap3"].Connection.call_args_list
+        assert len(calls) >= 2
+        assert all(c.kwargs.get("receive_timeout") == 3 for c in calls)
