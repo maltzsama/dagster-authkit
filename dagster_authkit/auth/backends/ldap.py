@@ -165,6 +165,7 @@ class LDAPAuthBackend(AuthBackend):
                 self.server_uri,
                 use_ssl=self.use_tls,
                 tls=tls_config,
+                connect_timeout=self._get_timeout(),
             )
             logger.info(f"LDAP: Server initialized for {self.server_uri}")
         except Exception as e:
@@ -967,6 +968,7 @@ class LDAPAuthBackend(AuthBackend):
                 password=self.bind_password,
                 client_strategy=SAFE_SYNC,
                 auto_bind=True,
+                receive_timeout=self._get_timeout(),
             )
 
             try:
@@ -1055,6 +1057,7 @@ class LDAPAuthBackend(AuthBackend):
                 password=self.bind_password,
                 client_strategy=SAFE_SYNC,
                 auto_bind=True,
+                receive_timeout=self._get_timeout(),
             )
 
             attributes = [

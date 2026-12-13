@@ -30,18 +30,9 @@ Dagster OSS has no auth. If you run it in a VPC or locally, anyone with the URL 
 
 ---
 
-## ✨ What's New in v1.0.0
+## ✨ What's New
 
-### ☸️ Helm Chart
-- **Production-ready Kubernetes chart** under `helm/dagster-authkit/`, synced with the application's config (env vars, secrets, image tag) and versioned automatically on each release.
-
-### 🔄 Automated CHANGELOG
-- **`CHANGELOG.md` is now auto-generated** on each release, alongside the version bump.
-- **RBAC deny-by-default** — unknown GraphQL mutations require `ADMIN` by default.
-
-### 🔐 Hardening & Fixes
-- **Rebuild of the fix backlog from v0.4.2** across CSRF (per-client double-submit), fail-closed GraphQL batches, token-gated `/auth/metrics`, Redis 6-compatible atomic rate limiting, LDAP connection cleanup, session revoked-token caps, and detection-layer Starlette `Middleware.cls` compatibility.
-- **Test coverage boosted** 44% → 52% (+98 tests: detection layer, rate limiter, metrics gate, CookieBackend, CLI, LDAP, middleware).
+See the [CHANGELOG](./CHANGELOG.md), generated on each release.
 
 ---
 
@@ -144,18 +135,35 @@ pip install dagster-authkit[ldap]
 
 **Usage:**
 
+Every `dagster-authkit` command, including the user management ones, needs `DAGSTER_AUTH_SECRET_KEY` and refuses to start without it (unless `DAGSTER_AUTH_ENV` is set to something other than `production`, which generates a throwaway key). Keep the value stable: changing it signs everybody out.
+
 ```bash
-# Initialize the database and create the first admin
+export DAGSTER_AUTH_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+# SQLite is the default, in ./dagster_auth.db (relative to the current directory).
+# For PostgreSQL, and optionally Redis sessions:
+# export DAGSTER_AUTH_DATABASE_URL=postgresql://user:password@localhost:5432/dagster_auth
+# export DAGSTER_AUTH_REDIS_URL=redis://localhost:6379/0
+
+# Initialize the database and create the first admin (prompts for username and password)
 dagster-authkit init-db --with-admin
 
 # Run Dagster (replaces the standard 'dagster-webserver' command)
 dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
+```
 
-# For proxy mode (Authelia/OAuth2 Proxy)
+Session cookies are marked `Secure` by default, so serve the UI over HTTPS. To test over plain HTTP, set `DAGSTER_AUTH_COOKIE_SECURE=false`.
+
+**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses (or set `DAGSTER_AUTH_PROXY_TRUST_ALL=true`, see [Other settings](#%EF%B8%8F-other-settings)). Keep the same `DAGSTER_AUTH_SECRET_KEY` exported above:
+
+```bash
 export DAGSTER_AUTH_BACKEND=proxy
-export DAGSTER_AUTH_PROXY_LOGIN_URL=https://auth.yourcompany.com
+export DAGSTER_AUTH_PROXY_TRUSTED_IPS=10.0.0.5  # exact IPs, comma-separated (no CIDR ranges)
+export DAGSTER_AUTH_PROXY_LOGOUT_URL=https://auth.yourcompany.com/logout
 dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
 ```
+
+The login redirect is the proxy's job (in Authelia, `authelia_url`): AuthKit answers `401` to requests without the user header, so it has no login URL setting. `DAGSTER_AUTH_PROXY_LOGOUT_URL` is where the **Sign Out** link sends the browser.
 
 ### ☸️ Helm (Kubernetes)
 
@@ -182,7 +190,7 @@ We provide **4 levels** of access. Permissions are enforced via GraphQL query an
 | **Launcher** | Can launch runs and re-execute jobs, but cannot modify code/assets. |
 | **Viewer** | Read-only. Can view runs and assets. GraphQL mutations are blocked. |
 
-**How it works:** AuthKit analyzes GraphQL queries using the official GraphQL parser to accurately identify mutations and block unauthorized actions.
+**How it works:** AuthKit analyzes GraphQL queries using the official GraphQL parser to accurately identify mutations and block unauthorized actions. Mutations AuthKit does not know require `ADMIN` by default (`DAGSTER_AUTH_UNKNOWN_MUTATION_ROLE`).
 
 ---
 
@@ -293,9 +301,9 @@ Group DNs are compared case-insensitively, ignoring whitespace around `,` and `=
 | **Redis** | Native `redis` | **Stable** | Session Storage + Distributed Rate Limiting. |
 | **LDAP** | `ldap3` library | **Experimental** | Active Directory / OpenLDAP. Community maintained. |
 | **Proxy** | Header-based | **Stable** | Authelia, OAuth2 Proxy, Traefik, Caddy. |
-| **OpenID Connect**| Header-based | **Experimental** | AuthKit supports OIDC providers (Google, GitHub, Okta, Keycloak) via **Authelia**| 
+| **OpenID Connect**| Header-based | **Experimental** | OIDC providers (Google, GitHub, Okta, Keycloak) only through a proxy such as **Authelia**, in proxy mode. There is no native OAuth/OIDC backend: `DAGSTER_AUTH_BACKEND=oauth` is a placeholder: the server starts with a warning, and every login fails. |
 
-**Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change deletes the user's Redis sessions right away and bumps the version, so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
+**Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change bumps the version and deletes the user's Redis sessions right away (if the process making the change, the CLI included, has `DAGSTER_AUTH_REDIS_URL` set), so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
 
 ---
 
@@ -324,13 +332,73 @@ The token goes through the same RBAC as any user, so a `VIEWER` token can run qu
 
 ---
 
+## ⚙️ Other settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_BACKEND` | `sql` | `sql` (alias `sqlite`), `ldap`, `proxy` or `dummy` (testing only). |
+| `DAGSTER_AUTH_DB` | `./dagster_auth.db` | SQLite file. Ignored when `DAGSTER_AUTH_DATABASE_URL` is set. |
+| `DAGSTER_AUTH_ADMIN_USER` | `admin` | Name of the admin created from the next variable. |
+| `DAGSTER_AUTH_ADMIN_PASSWORD` | – | SQL backend: creates that admin at server start if it does not exist. |
+| `DAGSTER_AUTH_SESSION_MAX_AGE` | `86400` | Session lifetime in seconds (minimum 60). |
+| `DAGSTER_AUTH_COOKIE_NAME` | `dagster_session` | Session cookie name. |
+| `DAGSTER_AUTH_COOKIE_SAMESITE` | `lax` | `SameSite` attribute of the session cookie. |
+| `DAGSTER_AUTH_RATE_LIMIT` | `true` | Login rate limiting. |
+| `DAGSTER_AUTH_RATE_LIMIT_ATTEMPTS` | `5` | Attempts allowed within the window. |
+| `DAGSTER_AUTH_RATE_LIMIT_WINDOW` | `300` | Window in seconds. |
+| `DAGSTER_AUTH_REST_WRITE_ROLE` | `EDITOR` | Minimum role for `POST`, `PUT`, `PATCH` and `DELETE` requests outside GraphQL. |
+| `DAGSTER_AUTH_METRICS_TOKEN` | – | When set, `/auth/metrics` requires it in the `X-Metrics-Token` header or the `token` query parameter. Without it the endpoint is open. |
+| `DAGSTER_AUTH_UI_SAFE_MODE` | `true` | Show a corner menu if the user menu cannot be injected into the Dagster UI. |
+| `DAGSTER_AUTH_DEBUG` | `false` | Verbose logging in the browser console. |
+
+**Proxy backend:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_PROXY_USER_HEADER` | `Remote-User` | Header with the username. |
+| `DAGSTER_AUTH_PROXY_GROUPS_HEADER` | `Remote-Groups` | Header with the groups. |
+| `DAGSTER_AUTH_PROXY_EMAIL_HEADER` | `Remote-Email` | Header with the email. |
+| `DAGSTER_AUTH_PROXY_NAME_HEADER` | `Remote-Name` | Header with the full name. |
+| `DAGSTER_AUTH_PROXY_GROUP_PATTERN` | – | DN pattern such as `cn={role},ou=groups,dc=example,dc=com`. Without it, the groups `admins`, `editors`, `launchers` and `viewers` are matched by name. |
+| `DAGSTER_AUTH_PROXY_TRUST_ALL` | `false` | Accept the headers from any address. Anyone who can reach the server can then impersonate any user. |
+
+**LDAP backend** (role mapping options are in [LDAP / Active Directory roles](#-ldap--active-directory-roles)):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_LDAP_SERVER` | – | Required, e.g. `ldap://ldap.example.com:389`. |
+| `DAGSTER_AUTH_LDAP_BASE_DN` | – | Required. Base of the user search. |
+| `DAGSTER_AUTH_LDAP_BIND_DN` / `DAGSTER_AUTH_LDAP_BIND_PASSWORD` | – | Service account used to search the directory. |
+| `DAGSTER_AUTH_LDAP_USER_FILTER` | `(uid={username})` | Filter that finds the user. |
+| `DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE` | – | User attribute holding a role name, used when no group matches. |
+| `DAGSTER_AUTH_LDAP_TIMEOUT` | `10` | Seconds to wait for the LDAP server, both to connect and for each response. |
+
+---
+
+## 📜 Logs
+
+Audit events are printed to stdout as one JSON object per line, whatever the log level. `DAGSTER_AUTH_AUDIT_LOG=false` turns them off; no other value does.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_LOG_LEVEL` | `INFO` | Level of AuthKit's own logs. Details about who is signing in (proxy groups, email and full name; LDAP DNs and group lists) are logged only at `DEBUG`, so treat `DEBUG` output as personal data. |
+| `DAGSTER_AUTH_SHOW_SECRETS` | `false` | The startup summary redacts secrets and URL credentials. `true` prints them in plain text. |
+
+---
+
 ## 🛠️ CLI Management
 
 Manage users directly from the shell. Useful for CI/CD or admin tasks.
 
 ```bash
-# Create a new launcher
+# Create a new launcher (--viewer is the default; also --editor and --admin)
 dagster-authkit add-user bob --launcher
+
+# Change a role: VIEWER, LAUNCHER, EDITOR or ADMIN
+dagster-authkit change-role bob EDITOR
+
+# Deactivate a user (asks for confirmation; --yes skips it)
+dagster-authkit delete-user bob
 
 # Reset password
 dagster-authkit change-password bob
@@ -346,7 +414,7 @@ dagster-authkit list-permissions
 
 ## 🔮 Roadmap
 
-### Current (v1.0.0)
+### Current
 
 * ✅ Username/password auth (bcrypt)
 * ✅ 4-level RBAC (ADMIN/EDITOR/LAUNCHER/VIEWER)
@@ -382,6 +450,21 @@ dagster-authkit list-permissions
 
 Found a bug? Want to add a feature?
 Open a PR. If it works and keeps things simple, we'll merge it.
+
+### Development setup
+
+You need [uv](https://docs.astral.sh/uv/) and `make`.
+
+```bash
+make venv    # create .venv/
+uv pip install -e ".[dev,sqlite,postgresql,mysql,redis,ldap]"
+make test    # tests that need a live Redis or Active Directory are skipped
+make lint    # ruff and black; reports problems but always exits 0
+uv run ruff check .    # the lint check CI enforces
+make helm-check        # only for chart changes; needs helm
+```
+
+`make dev` installs every extra, including `mariadb`, which fails to build unless [MariaDB Connector/C](https://mariadb.com/docs/connectors/mariadb-connector-c) is installed.
 
 **Especially needed:**
 
