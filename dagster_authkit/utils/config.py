@@ -103,7 +103,8 @@ class AuthConfig:
         **Logging:**
             ``DAGSTER_AUTH_ENV``                   Default: ``production``
             ``DAGSTER_AUTH_LOG_LEVEL``             Default: ``INFO``
-            ``DAGSTER_AUTH_AUDIT_LOG``             Default: ``true``
+            ``DAGSTER_AUTH_AUDIT_LOG``             Default: ``true``. Only ``false``
+                                                   disables the audit events.
             ``DAGSTER_AUTH_SHOW_SECRETS``          Default: ``false`` (print unredacted secrets/DSNs at startup)
 
         Raises:
@@ -287,7 +288,10 @@ class AuthConfig:
 
         # Logging and Audit
         self.LOG_LEVEL = os.getenv("DAGSTER_AUTH_LOG_LEVEL", "INFO")
-        self.AUDIT_LOG_ENABLED = os.getenv("DAGSTER_AUTH_AUDIT_LOG", "true").lower() == "true"
+        # Only an explicit "false" disables it: a typo must not silently drop the audit trail.
+        self.AUDIT_LOG_ENABLED = (
+            os.getenv("DAGSTER_AUTH_AUDIT_LOG", "true").strip().lower() != "false"
+        )
         self.SHOW_SECRETS = os.getenv("DAGSTER_AUTH_SHOW_SECRETS", "false").lower() == "true"
         self.METRICS_TOKEN = os.getenv("DAGSTER_AUTH_METRICS_TOKEN") or None
 
@@ -312,6 +316,12 @@ class AuthConfig:
                     "only if you fully understand the risk (e.g. NetworkPolicy restricts "
                     "access to the proxy only)."
                 )
+
+        if not self.AUDIT_LOG_ENABLED:
+            logger.warning(
+                "DAGSTER_AUTH_AUDIT_LOG=false: logins, access denials and user "
+                "changes are not recorded."
+            )
 
         if self.SESSION_MAX_AGE < 60:
             raise ValueError("SESSION_MAX_AGE must be at least 60 seconds")
