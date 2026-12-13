@@ -335,7 +335,7 @@ The token goes through the same RBAC as any user, so a `VIEWER` token can run qu
 
 ## 📜 Logs
 
-Audit events are printed to stdout as one JSON object per line, whatever the log level.
+Audit events are printed to stdout as one JSON object per line, whatever the log level. `DAGSTER_AUTH_AUDIT_LOG=false` turns them off; no other value does.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
