@@ -293,5 +293,7 @@ class TestProxyAuthLogging:
             }
         )
         assert user.role == Role.VIEWER
-        assert any(r.levelno == logging.WARNING for r in caplog.records)
+        assert any(
+            r.levelno == logging.WARNING and "'john'" in r.getMessage() for r in caplog.records
+        )
         self._assert_no_pii(caplog.records, groups=("payroll-team", "hr-secret"))

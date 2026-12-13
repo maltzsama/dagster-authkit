@@ -271,7 +271,7 @@ class ProxyAuthBackend(AuthBackend):
             groups = self._parse_groups_header(groups_value)
 
         # Determine role from groups
-        role = self._determine_role_from_groups(groups)
+        role = self._determine_role_from_groups(groups, username)
 
         # Extract optional metadata
         email = headers_lower.get(self.email_header.lower(), "")
@@ -298,7 +298,7 @@ class ProxyAuthBackend(AuthBackend):
             full_name=full_name,
         )
 
-    def _determine_role_from_groups(self, groups: List[str]) -> Role:
+    def _determine_role_from_groups(self, groups: List[str], username: str = "unknown") -> Role:
         """
         Maps LDAP groups to AuthKit roles.
 
@@ -321,7 +321,10 @@ class ProxyAuthBackend(AuthBackend):
                 logger.debug(f"   Matched '{target_group}' → {role.name}")
                 return role
 
-        logger.warning("Proxy auth: no group mapped to a role; defaulting to VIEWER")
+        logger.warning(
+            "Proxy auth: no group mapped to a role for user '%s'; defaulting to VIEWER",
+            username,
+        )
         logger.debug(
             "   Groups: %s; expected one of: %s",
             groups,
