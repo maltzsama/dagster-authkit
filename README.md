@@ -135,7 +135,7 @@ pip install dagster-authkit[ldap]
 
 **Usage:**
 
-Every `dagster-authkit` command, including the user management ones, needs `DAGSTER_AUTH_SECRET_KEY` and refuses to start without it. Keep the value stable: changing it signs everybody out.
+Every `dagster-authkit` command, including the user management ones, needs `DAGSTER_AUTH_SECRET_KEY` and refuses to start without it (unless `DAGSTER_AUTH_ENV` is set to something other than `production`, which generates a throwaway key). Keep the value stable: changing it signs everybody out.
 
 ```bash
 export DAGSTER_AUTH_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -330,6 +330,48 @@ curl -H "Dagster-Cloud-Api-Token: $DAGSTER_AUTH_SERVICE_TOKEN" \
 ```
 
 The token goes through the same RBAC as any user, so a `VIEWER` token can run queries but every mutation is denied and audit-logged. It is a static, non-expiring credential: keep it at `VIEWER` unless the client really needs more. Session backends only (ignored in proxy mode); WebSocket subscriptions remain cookie-only.
+
+---
+
+## ⚙️ Other settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_BACKEND` | `sql` | `sql` (alias `sqlite`), `ldap`, `proxy` or `dummy` (testing only). |
+| `DAGSTER_AUTH_DB` | `./dagster_auth.db` | SQLite file. Ignored when `DAGSTER_AUTH_DATABASE_URL` is set. |
+| `DAGSTER_AUTH_ADMIN_USER` | `admin` | Name of the admin created from the next variable. |
+| `DAGSTER_AUTH_ADMIN_PASSWORD` | – | SQL backend: creates that admin at server start if it does not exist. |
+| `DAGSTER_AUTH_SESSION_MAX_AGE` | `86400` | Session lifetime in seconds (minimum 60). |
+| `DAGSTER_AUTH_COOKIE_NAME` | `dagster_session` | Session cookie name. |
+| `DAGSTER_AUTH_COOKIE_SAMESITE` | `lax` | `SameSite` attribute of the session cookie. |
+| `DAGSTER_AUTH_RATE_LIMIT` | `true` | Login rate limiting. |
+| `DAGSTER_AUTH_RATE_LIMIT_ATTEMPTS` | `5` | Attempts allowed within the window. |
+| `DAGSTER_AUTH_RATE_LIMIT_WINDOW` | `300` | Window in seconds. |
+| `DAGSTER_AUTH_REST_WRITE_ROLE` | `EDITOR` | Minimum role for `POST`, `PUT`, `PATCH` and `DELETE` requests outside GraphQL. |
+| `DAGSTER_AUTH_METRICS_TOKEN` | – | When set, `/auth/metrics` requires it in the `X-Metrics-Token` header or the `token` query parameter. Without it the endpoint is open. |
+| `DAGSTER_AUTH_UI_SAFE_MODE` | `true` | Show a corner menu if the user menu cannot be injected into the Dagster UI. |
+| `DAGSTER_AUTH_DEBUG` | `false` | Verbose logging in the browser console. |
+
+**Proxy backend:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_PROXY_USER_HEADER` | `Remote-User` | Header with the username. |
+| `DAGSTER_AUTH_PROXY_GROUPS_HEADER` | `Remote-Groups` | Header with the groups. |
+| `DAGSTER_AUTH_PROXY_EMAIL_HEADER` | `Remote-Email` | Header with the email. |
+| `DAGSTER_AUTH_PROXY_NAME_HEADER` | `Remote-Name` | Header with the full name. |
+| `DAGSTER_AUTH_PROXY_GROUP_PATTERN` | – | DN pattern such as `cn={role},ou=groups,dc=example,dc=com`. Without it, the groups `admins`, `editors`, `launchers` and `viewers` are matched by name. |
+| `DAGSTER_AUTH_PROXY_TRUST_ALL` | `false` | Accept the headers from any address. Anyone who can reach the server can then impersonate any user. |
+
+**LDAP backend** (role mapping options are in [LDAP / Active Directory roles](#-ldap--active-directory-roles)):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DAGSTER_AUTH_LDAP_SERVER` | – | Required, e.g. `ldap://ldap.example.com:389`. |
+| `DAGSTER_AUTH_LDAP_BASE_DN` | – | Required. Base of the user search. |
+| `DAGSTER_AUTH_LDAP_BIND_DN` / `_BIND_PASSWORD` | – | Service account used to search the directory. |
+| `DAGSTER_AUTH_LDAP_USER_FILTER` | `(uid={username})` | Filter that finds the user. |
+| `DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE` | – | User attribute holding a role name, used when no group matches. |
 
 ---
 
