@@ -104,7 +104,6 @@ services:
       DAGSTER_AUTH_BACKEND: "proxy"
       DAGSTER_AUTH_SECRET_KEY: "dev-secret-key-change-in-production"
       DAGSTER_AUTH_PROXY_TRUST_ALL: "true"  # Demo only — set DAGSTER_AUTH_PROXY_TRUSTED_IPS in production
-      DAGSTER_AUTH_PROXY_LOGIN_URL: "https://auth.company.com" 
       DAGSTER_AUTH_PROXY_LOGOUT_URL: "https://auth.company.com/logout"
       DAGSTER_AUTH_PROXY_USER_HEADER: "Remote-User"
       DAGSTER_AUTH_PROXY_GROUPS_HEADER: "Remote-Groups"

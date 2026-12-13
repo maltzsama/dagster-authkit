@@ -144,16 +144,34 @@ pip install dagster-authkit[ldap]
 
 **Usage:**
 
+Every `dagster-authkit` command, including the user management ones, needs `DAGSTER_AUTH_SECRET_KEY` and refuses to start without it. Keep the value stable: changing it signs everybody out.
+
 ```bash
-# Initialize the database and create the first admin
+export DAGSTER_AUTH_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+# SQLite is the default, in ./dagster_auth.db (relative to the current directory).
+# For PostgreSQL, and optionally Redis sessions:
+# export DAGSTER_AUTH_DATABASE_URL=postgresql://user:password@localhost:5432/dagster_auth
+# export DAGSTER_AUTH_REDIS_URL=redis://localhost:6379/0
+
+# Initialize the database and create the first admin (prompts for username and password)
 dagster-authkit init-db --with-admin
 
 # Run Dagster (replaces the standard 'dagster-webserver' command)
 dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
+```
 
-# For proxy mode (Authelia/OAuth2 Proxy)
+Session cookies are marked `Secure` by default, so serve the UI over HTTPS. To test over plain HTTP, set `DAGSTER_AUTH_COOKIE_SECURE=false`.
+
+**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses:
+
+The login redirect is the proxy's job (in Authelia, `authelia_url`): AuthKit answers `401` to requests without the user header, so it has no login URL setting. `DAGSTER_AUTH_PROXY_LOGOUT_URL` is where the **Sign Out** link sends the browser.
+
+```bash
+export DAGSTER_AUTH_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export DAGSTER_AUTH_BACKEND=proxy
-export DAGSTER_AUTH_PROXY_LOGIN_URL=https://auth.yourcompany.com
+export DAGSTER_AUTH_PROXY_TRUSTED_IPS=10.0.0.5  # exact IPs, comma-separated (no CIDR ranges)
+export DAGSTER_AUTH_PROXY_LOGOUT_URL=https://auth.yourcompany.com/logout
 dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
 ```
 
