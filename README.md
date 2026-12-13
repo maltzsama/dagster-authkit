@@ -311,7 +311,7 @@ Group DNs are compared case-insensitively, ignoring whitespace around `,` and `=
 | **Redis** | Native `redis` | **Stable** | Session Storage + Distributed Rate Limiting. |
 | **LDAP** | `ldap3` library | **Experimental** | Active Directory / OpenLDAP. Community maintained. |
 | **Proxy** | Header-based | **Stable** | Authelia, OAuth2 Proxy, Traefik, Caddy. |
-| **OpenID Connect**| Header-based | **Experimental** | AuthKit supports OIDC providers (Google, GitHub, Okta, Keycloak) via **Authelia**| 
+| **OpenID Connect**| Header-based | **Experimental** | OIDC providers (Google, GitHub, Okta, Keycloak) only through a proxy such as **Authelia**, in proxy mode. There is no native OAuth/OIDC backend: `DAGSTER_AUTH_BACKEND=oauth` is a placeholder that fails to initialize. |
 
 **Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change bumps the version and deletes the user's Redis sessions right away (if the process making the change, the CLI included, has `DAGSTER_AUTH_REDIS_URL` set), so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
 
@@ -358,8 +358,14 @@ Audit events are printed to stdout as one JSON object per line, whatever the log
 Manage users directly from the shell. Useful for CI/CD or admin tasks.
 
 ```bash
-# Create a new launcher
+# Create a new launcher (--viewer is the default; also --editor and --admin)
 dagster-authkit add-user bob --launcher
+
+# Change a role: VIEWER, LAUNCHER, EDITOR or ADMIN
+dagster-authkit change-role bob EDITOR
+
+# Deactivate a user (asks for confirmation; --yes skips it)
+dagster-authkit delete-user bob
 
 # Reset password
 dagster-authkit change-password bob
@@ -375,7 +381,7 @@ dagster-authkit list-permissions
 
 ## 🔮 Roadmap
 
-### Current (v1.0.0)
+### Current
 
 * ✅ Username/password auth (bcrypt)
 * ✅ 4-level RBAC (ADMIN/EDITOR/LAUNCHER/VIEWER)
@@ -411,6 +417,21 @@ dagster-authkit list-permissions
 
 Found a bug? Want to add a feature?
 Open a PR. If it works and keeps things simple, we'll merge it.
+
+### Development setup
+
+You need [uv](https://docs.astral.sh/uv/) and `make`.
+
+```bash
+make venv    # create .venv/
+uv pip install -e ".[dev,sqlite,postgresql,mysql,redis,ldap]"
+make test    # tests that need a live Redis or Active Directory are skipped
+make lint    # ruff and black; reports problems but always exits 0
+uv run ruff check .    # the lint check CI enforces
+make helm-check        # only for chart changes; needs helm
+```
+
+`make dev` installs every extra, including `mariadb`, which fails to build unless [MariaDB Connector/C](https://mariadb.com/docs/connectors/mariadb-connector-c) is installed.
 
 **Especially needed:**
 
