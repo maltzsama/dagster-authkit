@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [1.3.1](https://github.com/maltzsama/dagster-authkit/compare/v1.3.0...v1.3.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* align the README with the code and apply the LDAP timeout ([ccf3b27](https://github.com/maltzsama/dagster-authkit/commit/ccf3b27ecca6ce24270b87aa1e2524b67a941f2a))
+* **audit:** honor DAGSTER_AUTH_AUDIT_LOG=false ([84081b8](https://github.com/maltzsama/dagster-authkit/commit/84081b884c65ea5c7d6047a6f7de62ea3aad5b63))
+* **audit:** honor DAGSTER_AUTH_AUDIT_LOG=false ([01645ca](https://github.com/maltzsama/dagster-authkit/commit/01645ca8e6c3f68a446174764a9129c09ab57857)), closes [#57](https://github.com/maltzsama/dagster-authkit/issues/57)
+* bump the session version in the same UPDATE as the account change ([2ef2fc8](https://github.com/maltzsama/dagster-authkit/commit/2ef2fc8ab7865fb4fbff40a3c8ddab72efe242d8))
+* bump the session version in the same UPDATE as the account change ([a68e271](https://github.com/maltzsama/dagster-authkit/commit/a68e271691c132f10e9f093f6ba2093a5f54d2b3))
+* **docs:** address review comments on the proxy, OAuth and LDAP settings ([91ec4e4](https://github.com/maltzsama/dagster-authkit/commit/91ec4e457a5ec5c1dd3bde73a56da2126ddc9b15))
+* **docs:** correct the manual installation and proxy setup instructions ([0097f20](https://github.com/maltzsama/dagster-authkit/commit/0097f20257e2e1ba872cd7670b686a745288f92a))
+* **docs:** document the log settings and Redis session deletion ([0f1730e](https://github.com/maltzsama/dagster-authkit/commit/0f1730eeb5cb1f29bc086841d47e4ef82cb00513))
+* **docs:** mention the trust-all alternative to the proxy IP list ([a790535](https://github.com/maltzsama/dagster-authkit/commit/a79053506006269c76a6531d221499be07ac2f57))
+* **docs:** state how to turn audit events off ([1e94465](https://github.com/maltzsama/dagster-authkit/commit/1e9446579443803fef645f6ea9f62cfa6d56c7bc))
+* **ldap:** apply DAGSTER_AUTH_LDAP_TIMEOUT ([aacbdaf](https://github.com/maltzsama/dagster-authkit/commit/aacbdaff5479821468e915541044b366c2933404))
+* **ldap:** issue 48 - follow ups from PR [#37](https://github.com/maltzsama/dagster-authkit/issues/37) ([11df311](https://github.com/maltzsama/dagster-authkit/commit/11df31198bd27b208fbb487a7f4e19edd0eebde8))
+* **ldap:** issue 48 - follow ups from PR [#37](https://github.com/maltzsama/dagster-authkit/issues/37) ([bb50910](https://github.com/maltzsama/dagster-authkit/commit/bb509102c239f0937eebd4524119cf15f06f9944))
+* **ldap:** keep user DNs and group lists out of INFO logs ([48a01b0](https://github.com/maltzsama/dagster-authkit/commit/48a01b0f5327b1b7cb1f4ad58726bb522b883c3a))
+* **ldap:** keep user DNs and group lists out of INFO logs ([1df4212](https://github.com/maltzsama/dagster-authkit/commit/1df42129020ecf611aa90b91a8a1aec891f9a4bc))
+* **ldap:** skip search referrals when reading DNs ([cfa2cf2](https://github.com/maltzsama/dagster-authkit/commit/cfa2cf2b5132eb49a0320da3f00b83e4cbe2ef70))
+* **ldap:** skip search referrals when reading DNs ([ccedb64](https://github.com/maltzsama/dagster-authkit/commit/ccedb6487acbaffed7637219782a45f80792df61))
+* list_users transient failure handling ([b404f4b](https://github.com/maltzsama/dagster-authkit/commit/b404f4b87600e48020c8d5975f3ef31e2738c158))
+* **proxy:** log per-request auth details (email, groups) only at DEBUG ([e2cb8ec](https://github.com/maltzsama/dagster-authkit/commit/e2cb8ecb8c6a89ff9d5f29a12f844e46bd3e2fe0))
+* **proxy:** log per-request auth details (email, groups) only at DEBUG ([827e3df](https://github.com/maltzsama/dagster-authkit/commit/827e3dfe7f45d21aa052fbd59d028c08e4f2ff7a))
+
+
+### Documentation
+
+* describe the session version check for Redis sessions ([cfac6b3](https://github.com/maltzsama/dagster-authkit/commit/cfac6b3500c53f73bb063118197a5629b76e33fe))
+
 ## [1.3.0](https://github.com/maltzsama/dagster-authkit/compare/v1.2.0...v1.3.0) (2026-12-09)
 
 
