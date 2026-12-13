@@ -154,7 +154,7 @@ dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
 
 Session cookies are marked `Secure` by default, so serve the UI over HTTPS. To test over plain HTTP, set `DAGSTER_AUTH_COOKIE_SECURE=false`.
 
-**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses. Keep the same `DAGSTER_AUTH_SECRET_KEY` exported above:
+**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses (or set `DAGSTER_AUTH_PROXY_TRUST_ALL=true`, see [Other settings](#%EF%B8%8F-other-settings)). Keep the same `DAGSTER_AUTH_SECRET_KEY` exported above:
 
 ```bash
 export DAGSTER_AUTH_BACKEND=proxy
