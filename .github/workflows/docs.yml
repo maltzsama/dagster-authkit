@@ -24,7 +24,7 @@ jobs:
         run: uv pip install --system mkdocs mkdocs-material mkdocstrings[python]
 
       - name: Build docs
-        run: mkdocs build
+        run: mkdocs build --strict
 
       - name: Inject visitor counter
         run: |
