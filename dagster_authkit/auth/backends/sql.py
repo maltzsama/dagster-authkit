@@ -188,10 +188,7 @@ class PeeweeAuthBackend(AuthBackend):
 
     def delete_user(self, username: str, performed_by: str = "system") -> bool:
         """Deactivates user (soft delete) and bumps session version to revoke all sessions."""
-        query = UserTable.update(is_active=False).where(UserTable.username == username)
-
-        if query.execute() > 0:
-            self._bump_session_version(username)
+        if self._bump_session_version(username, is_active=False):
             log_audit_event("USER_DELETED", performed_by, target=username)
             return True
         return False
@@ -200,12 +197,9 @@ class PeeweeAuthBackend(AuthBackend):
         self, username: str, new_password: str, performed_by: str = "system"
     ) -> bool:
         """Updates password hash and bumps session version to revoke all sessions."""
-        query = UserTable.update(password_hash=SecurityHardening.hash_password(new_password)).where(
-            UserTable.username == username
-        )
-
-        if query.execute() > 0:
-            self._bump_session_version(username)
+        if self._bump_session_version(
+            username, password_hash=SecurityHardening.hash_password(new_password)
+        ):
             log_audit_event("PASSWORD_CHANGED", performed_by, target=username)
             return True
         return False
@@ -227,21 +221,33 @@ class PeeweeAuthBackend(AuthBackend):
 
     def change_role(self, username: str, new_role: Role, performed_by: str = "system") -> bool:
         """Updates user role and bumps session version to propagate the change."""
-        query = UserTable.update(role_value=new_role.value).where(UserTable.username == username)
-
-        if query.execute() > 0:
-            self._bump_session_version(username)
+        if self._bump_session_version(username, role_value=new_role.value):
             log_audit_event("ROLE_CHANGED", performed_by, target=username, new_role=new_role.name)
             return True
         return False
 
-    def _bump_session_version(self, username: str) -> None:
+    def _bump_session_version(self, username: str, **changes: Any) -> bool:
         """Increment session_version to invalidate all existing sessions for a user.
-        This is the DB-backed source of truth for cross-pod session revocation."""
-        UserTable.update(session_version=UserTable.session_version + 1).where(
-            UserTable.username == username
-        ).execute()
+        This is the DB-backed source of truth for cross-pod session revocation.
+
+        ``changes`` (column values such as ``password_hash``) are written in
+        the same UPDATE as the bump. With separate statements, a login landing
+        between them would see the new credentials or role with the old
+        version, and its session would be rejected right after it was issued.
+
+        Returns:
+            ``True`` if the user exists and was updated, ``False`` otherwise
+            (stored sessions are then left alone).
+        """
+        updated = (
+            UserTable.update(session_version=UserTable.session_version + 1, **changes)
+            .where(UserTable.username == username)
+            .execute()
+        )
+        if not updated:
+            return False
         self.sessions_revoked = self._revoke_stored_sessions(username)
+        return True
 
     @staticmethod
     def _revoke_stored_sessions(username: str) -> bool:
