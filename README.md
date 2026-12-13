@@ -32,7 +32,7 @@ Dagster OSS has no auth. If you run it in a VPC or locally, anyone with the URL 
 
 ## ✨ What's New
 
-See the [CHANGELOG](./CHANGELOG.md), generated on each release.
+See the [CHANGELOG](CHANGELOG.md), generated on each release.
 
 ---
 
@@ -154,7 +154,7 @@ dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
 
 Session cookies are marked `Secure` by default, so serve the UI over HTTPS. To test over plain HTTP, set `DAGSTER_AUTH_COOKIE_SECURE=false`.
 
-**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses (or set `DAGSTER_AUTH_PROXY_TRUST_ALL=true`, see [Other settings](#%EF%B8%8F-other-settings)). Keep the same `DAGSTER_AUTH_SECRET_KEY` exported above:
+**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses (or set `DAGSTER_AUTH_PROXY_TRUST_ALL=true`, listed under Other settings below). Keep the same `DAGSTER_AUTH_SECRET_KEY` exported above:
 
 ```bash
 export DAGSTER_AUTH_BACKEND=proxy
@@ -175,7 +175,7 @@ helm upgrade --install dagster-authkit oci://ghcr.io/maltzsama/charts/dagster-au
   --set authkit.adminPassword="your-admin-password"
 ```
 
-See the [chart README](./helm/dagster-authkit/README.md) for configuration and examples.
+See the [chart README](https://github.com/maltzsama/dagster-authkit/blob/main/helm/dagster-authkit/README.md) for configuration and examples.
 
 ---
 
@@ -287,7 +287,7 @@ Group DNs are compared case-insensitively, ignoring whitespace around `,` and `=
 
 **`USERNAME_ATTRIBUTE` identity note:** when the attribute is missing on a user's entry, AuthKit falls back to whatever the user typed on the login form — it does not fail the login. For that fallback to never produce an inconsistent identity, point `USER_FILTER` at the *same* attribute, e.g. `DAGSTER_AUTH_LDAP_USER_FILTER='(sAMAccountName={username})'` with `DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE=sAMAccountName`. With that pairing, the canonical username `authenticate()` returns can always be looked back up by `get_user()` through the same filter; mixing a `USERNAME_ATTRIBUTE` with a `USER_FILTER` keyed on a different attribute can let login and a later lookup disagree about who the user is.
 
-**Nested groups validation note:** `NESTED_GROUPS` is covered by unit tests that mock the `LDAP_MATCHING_RULE_IN_CHAIN` contract (direct membership, multi-level/transitive membership, non-members, a missing mapped group, and a directory/permission failure), but mocks can't confirm the real matching-rule behavior or the service account's actual visibility into your directory. It's *also* covered by `tests/integration/test_ldap_ad_live.py`, which runs this backend against a real Active Directory domain controller (direct membership, two-level nested membership, and primary-group resolution) — see [`tests/integration/ad/README.md`](./tests/integration/ad/README.md) to run it locally or against your own staging AD, and `.github/workflows/ldap-ad-integration.yml` for how CI runs it on a schedule. Validate against a staging Active Directory before relying on this in production regardless; explicit group mappings and `REQUIRE_GROUP` do not depend on this feature and can be adopted independently.
+**Nested groups validation note:** `NESTED_GROUPS` is covered by unit tests that mock the `LDAP_MATCHING_RULE_IN_CHAIN` contract (direct membership, multi-level/transitive membership, non-members, a missing mapped group, and a directory/permission failure), but mocks can't confirm the real matching-rule behavior or the service account's actual visibility into your directory. It's *also* covered by `tests/integration/test_ldap_ad_live.py`, which runs this backend against a real Active Directory domain controller (direct membership, two-level nested membership, and primary-group resolution) — see [`tests/integration/ad/README.md`](https://github.com/maltzsama/dagster-authkit/blob/main/tests/integration/ad/README.md) to run it locally or against your own staging AD, and `.github/workflows/ldap-ad-integration.yml` for how CI runs it on a schedule. Validate against a staging Active Directory before relying on this in production regardless; explicit group mappings and `REQUIRE_GROUP` do not depend on this feature and can be adopted independently.
 
 ---
 
@@ -362,7 +362,7 @@ The token goes through the same RBAC as any user, so a `VIEWER` token can run qu
 | `DAGSTER_AUTH_PROXY_GROUP_PATTERN` | – | DN pattern such as `cn={role},ou=groups,dc=example,dc=com`. Without it, the groups `admins`, `editors`, `launchers` and `viewers` are matched by name. |
 | `DAGSTER_AUTH_PROXY_TRUST_ALL` | `false` | Accept the headers from any address. Anyone who can reach the server can then impersonate any user. |
 
-**LDAP backend** (role mapping options are in [LDAP / Active Directory roles](#-ldap--active-directory-roles)):
+**LDAP backend** (role mapping options are under LDAP / Active Directory roles above):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -476,7 +476,7 @@ make helm-check        # only for chart changes; needs helm
 
 ## 📄 License
 
-Apache 2.0 - see [LICENSE](LICENSE)
+Apache 2.0 - see [LICENSE](https://github.com/maltzsama/dagster-authkit/blob/main/LICENSE)
 
 ---
 
