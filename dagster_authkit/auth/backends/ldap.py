@@ -238,11 +238,11 @@ class LDAPAuthBackend(AuthBackend):
                     )
                     return None
 
-                logger.info(f"LDAP: User '{username}' bound successfully")
+                logger.debug("LDAP: User '%s' bound successfully", username)
 
                 # Step 3 & 4: Attributes and Role
                 attrs = self._get_user_attributes(user_dn, conn)
-                role = self._determine_role(user_dn, attrs, conn=conn)
+                role = self._determine_role(user_dn, attrs, conn=conn, username=username)
                 if role is None:
                     logger.warning(
                         f"LDAP: Login refused for '{username}': not a member of any mapped group"
@@ -280,7 +280,9 @@ class LDAPAuthBackend(AuthBackend):
                 # ``conn`` is already bound with the service account, so it can double as
                 # the ``service_conn`` reused for nested-group checks instead of opening a
                 # second one.
-                role = self._determine_role(user_dn, attrs, conn=conn, service_conn=conn)
+                role = self._determine_role(
+                    user_dn, attrs, conn=conn, service_conn=conn, username=username
+                )
                 if role is None:
                     return None
 
@@ -386,7 +388,8 @@ class LDAPAuthBackend(AuthBackend):
 
             return {}
         except Exception as e:
-            logger.exception(f"LDAP: Error fetching attributes for {user_dn}: {e}")
+            logger.exception(f"LDAP: Error fetching user attributes: {e}")
+            logger.debug("LDAP: Attribute fetch failed for %s", user_dn)
             return {}
         finally:
             if owns_connection and conn is not None:
@@ -572,9 +575,12 @@ class LDAPAuthBackend(AuthBackend):
         group_members: Optional[Dict[str, List[str]]] = None,
         service_conn=None,
         primary_group_cache: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
+        username: Optional[str] = None,
     ) -> Optional[Role]:
         """
         Determine the user's role.
+
+        ``username`` only identifies the user in the no-group-match warnings.
 
         ``group_members`` is an optional pre-built ``user_dn -> [group_dn, ...]`` index
         (see ``_build_membership_index``), used by ``list_users`` to avoid a fresh
@@ -596,10 +602,18 @@ class LDAPAuthBackend(AuthBackend):
             return role
 
         if self.require_group:
-            logger.warning(f"LDAP: No group match found for {user_dn}. Access refused.")
+            logger.warning(
+                "LDAP: No group match found for user '%s'. Access refused.",
+                username or "unknown",
+            )
+            logger.debug("LDAP: No group match found for %s", user_dn)
             return None
 
-        logger.warning(f"LDAP: No group match found for {user_dn}. Defaulting to VIEWER.")
+        logger.warning(
+            "LDAP: No group match found for user '%s'. Defaulting to VIEWER.",
+            username or "unknown",
+        )
+        logger.debug("LDAP: No group match found for %s", user_dn)
         return Role.VIEWER
 
     def _primary_group_cache_key(self, attrs: Dict[str, Any]) -> Optional[Tuple[str, str]]:
@@ -643,7 +657,7 @@ class LDAPAuthBackend(AuthBackend):
                 user_dn, attrs, service_conn=service_conn, primary_group_cache=primary_group_cache
             )
             if role is not None:
-                logger.info(f"LDAP: Role {role.name} assigned to {user_dn} (nested)")
+                logger.debug("LDAP: Role %s assigned to %s (nested)", role.name, user_dn)
                 return role
         elif has_group_config:
             # 1. Groups from the user's own attributes (standard memberOf)
@@ -686,7 +700,7 @@ class LDAPAuthBackend(AuthBackend):
             role = self._role_from_member_of(member_of)
 
             if role is not None:
-                logger.info(f"LDAP: Role {role.name} assigned to {user_dn}")
+                logger.debug("LDAP: Role %s assigned to %s", role.name, user_dn)
                 return role
 
         # 4. Fallback to Role Attribute if configured
@@ -959,10 +973,12 @@ class LDAPAuthBackend(AuthBackend):
                 escaped_user_dn = escape_filter_chars(user_dn)
                 search_filter = f"(|(member={escaped_user_dn})(uniqueMember={escaped_user_dn}))"
 
-                logger.info("LDAP: Manual group search:")
-                logger.info(f"  base_dn: {domain_base}")
-                logger.info(f"  filter: {search_filter}")
-                logger.info(f"  user_dn: {user_dn}")
+                logger.debug(
+                    "LDAP: Manual group search: base_dn=%s filter=%s user_dn=%s",
+                    domain_base,
+                    search_filter,
+                    user_dn,
+                )
 
                 status, _, response, _ = admin_conn.search(
                     search_base=domain_base,
@@ -971,15 +987,14 @@ class LDAPAuthBackend(AuthBackend):
                     attributes=["cn"],
                 )
 
-                logger.info(f"LDAP: Search status: {status}")
-                logger.info(f"LDAP: Search response: {response}")
+                logger.debug("LDAP: Search status: %s, response: %s", status, response)
 
                 if status and response:
                     groups = [entry["dn"].lower() for entry in response]
-                    logger.info(f"LDAP: Found {len(groups)} groups for {user_dn}: {groups}")
+                    logger.debug("LDAP: Found %d groups for %s: %s", len(groups), user_dn, groups)
                     return groups
 
-                logger.warning(f"LDAP: No groups found for {user_dn}")
+                logger.debug("LDAP: No groups found for %s", user_dn)
                 return []
             finally:
                 admin_conn.unbind()
@@ -1090,6 +1105,11 @@ class LDAPAuthBackend(AuthBackend):
                         group_members=group_members,
                         service_conn=conn,
                         primary_group_cache=primary_group_cache,
+                        # Only a configured username attribute: the "cn" fallback
+                        # above is often the person's full name.
+                        username=self._first_value(raw_attrs, self.username_attribute, None)
+                        if self.username_attribute
+                        else None,
                     )
                     if role is None:
                         continue

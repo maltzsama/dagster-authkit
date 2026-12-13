@@ -14,6 +14,7 @@ Covers:
 - Static/helper methods
 """
 
+import logging
 import struct
 import sys
 from unittest.mock import MagicMock
@@ -1431,3 +1432,108 @@ class TestCanonicalUsername:
         backend.get_user(user.username)
         find_dn_call = conn.search.call_args_list[-2]  # [-1] is the attributes fetch
         assert find_dn_call.kwargs["search_filter"] == "(sAMAccountName=jdoe)"
+
+
+# ---------------------------------------------------------------------------
+# Log levels: no user DN or group names at INFO and above
+# ---------------------------------------------------------------------------
+
+
+class TestLogsDoNotExposeDirectoryData:
+    USER_DN = "cn=john.secret,ou=people,dc=example,dc=com"
+    GROUP_DN = "cn=payroll-team,ou=groups,dc=example,dc=com"
+    SECRETS = ("john.secret", "payroll-team")
+
+    @pytest.fixture
+    def logs(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="dagster_authkit.auth.backends.ldap")
+        return caplog
+
+    def _visible(self, logs):
+        return " ".join(r.getMessage() for r in logs.records if r.levelno >= logging.INFO).lower()
+
+    def _debug(self, logs):
+        return " ".join(r.getMessage() for r in logs.records if r.levelno == logging.DEBUG).lower()
+
+    def _assert_hidden(self, logs):
+        visible = self._visible(logs)
+        for secret in self.SECRETS:
+            assert secret not in visible, visible
+
+    def test_manual_group_search(self, fake_ldap3, logs):
+        fake_ldap3["connection"].search.return_value = (
+            True,
+            {},
+            [{"dn": self.GROUP_DN}],
+            None,
+        )
+        groups = make_backend()._get_user_groups_manually(self.USER_DN)
+
+        assert groups == [self.GROUP_DN]
+        self._assert_hidden(logs)
+        for secret in self.SECRETS:
+            assert secret in self._debug(logs)
+
+    def test_manual_group_search_without_groups(self, fake_ldap3, logs):
+        fake_ldap3["connection"].search.return_value = (True, {}, [], None)
+
+        assert make_backend()._get_user_groups_manually(self.USER_DN) == []
+        self._assert_hidden(logs)
+
+    @pytest.mark.parametrize("group", ["cn=payroll-team,ou=groups,dc=example,dc=com", None])
+    def test_role_resolution(self, logs, group):
+        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=self.GROUP_DN)
+        member_of = [group or "cn=other,dc=example,dc=com"]
+
+        role = backend._determine_role(self.USER_DN, {"memberOf": member_of})
+
+        assert role == (Role.ADMIN if group else Role.VIEWER)
+        self._assert_hidden(logs)
+        assert "john.secret" in self._debug(logs)
+
+    def test_refused_without_group(self, logs):
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_ADMIN=self.GROUP_DN,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true",
+        )
+
+        assert backend._determine_role(self.USER_DN, {}) is None
+        self._assert_hidden(logs)
+
+    def test_nested_role_resolution(self, logs, monkeypatch):
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_ADMIN=self.GROUP_DN,
+            DAGSTER_AUTH_LDAP_NESTED_GROUPS="true",
+        )
+        monkeypatch.setattr(backend, "_match_role_nested", lambda *a, **kw: Role.ADMIN)
+
+        assert backend._determine_role(self.USER_DN, {}) == Role.ADMIN
+        self._assert_hidden(logs)
+
+    @pytest.mark.parametrize("require_group", ["false", "true"])
+    def test_no_group_warning_names_the_user(self, logs, require_group):
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_ADMIN=self.GROUP_DN,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP=require_group,
+        )
+
+        backend._determine_role(self.USER_DN, {}, username="jdoe")
+
+        warnings = [r.getMessage() for r in logs.records if r.levelno == logging.WARNING]
+        assert any("'jdoe'" in message for message in warnings)
+        self._assert_hidden(logs)
+
+    def test_successful_authentication(self, fake_ldap3, logs, monkeypatch):
+        backend = make_backend()
+        monkeypatch.setattr(backend, "_find_user_dn", lambda username: self.USER_DN)
+        monkeypatch.setattr(backend, "_get_user_attributes", lambda *a, **kw: {})
+        fake_ldap3["connection"].bind.return_value = (True, {}, None, None)
+
+        assert backend.authenticate("jdoe", "password") is not None
+        self._assert_hidden(logs)
+
+    def test_attribute_fetch_error(self, fake_ldap3, logs):
+        fake_ldap3["connection"].search.side_effect = RuntimeError("boom")
+
+        assert make_backend()._get_user_attributes(self.USER_DN) == {}
+        self._assert_hidden(logs)
