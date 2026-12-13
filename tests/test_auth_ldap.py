@@ -1537,3 +1537,42 @@ class TestLogsDoNotExposeDirectoryData:
 
         assert make_backend()._get_user_attributes(self.USER_DN) == {}
         self._assert_hidden(logs)
+
+
+# ---------------------------------------------------------------------------
+# searchResRef referrals (no "dn" key) in SUBTREE search responses
+# ---------------------------------------------------------------------------
+
+
+class TestSearchReferrals:
+    USER_DN = "cn=jdoe,dc=example,dc=com"
+    GROUP_DN = "cn=admins,ou=groups,dc=example,dc=com"
+    REFERRAL = {"type": "searchResRef", "uri": ["ldap://other.example.com/dc=other"]}
+
+    def _respond(self, fake_ldap3, *entries):
+        fake_ldap3["connection"].search.return_value = (True, {}, list(entries), None)
+
+    def _entry(self, dn):
+        return {"type": "searchResEntry", "dn": dn}
+
+    def test_manual_group_search_keeps_groups(self, fake_ldap3):
+        self._respond(fake_ldap3, self.REFERRAL, self._entry(self.GROUP_DN), self.REFERRAL)
+
+        assert make_backend()._get_user_groups_manually(self.USER_DN) == [self.GROUP_DN]
+
+    def test_manual_group_search_with_only_referrals(self, fake_ldap3, caplog):
+        self._respond(fake_ldap3, self.REFERRAL)
+
+        assert make_backend()._get_user_groups_manually(self.USER_DN) == []
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_find_user_dn_skips_referral(self, fake_ldap3):
+        self._respond(fake_ldap3, self.REFERRAL, self._entry(self.USER_DN))
+
+        assert make_backend()._find_user_dn("jdoe") == self.USER_DN
+
+    def test_find_user_dn_with_only_referrals(self, fake_ldap3, caplog):
+        self._respond(fake_ldap3, self.REFERRAL)
+
+        assert make_backend()._find_user_dn("jdoe") is None
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
