@@ -4,6 +4,7 @@ Structured JSON audit logging to stdout.
 All security-relevant events (logins, access control, rate limit
 violations, password changes) are emitted as single-line JSON objects
 suitable for ingestion by log aggregators (Splunk, Datadog, ELK).
+``DAGSTER_AUTH_AUDIT_LOG=false`` turns them off.
 
 Public API:
 - ``log_audit_event``          — generic audit event
@@ -20,6 +21,8 @@ import os
 import sys
 from datetime import datetime, timezone
 from typing import Any, Dict
+
+from dagster_authkit.utils.config import config
 
 audit_logger = logging.getLogger("dagster_authkit.audit")
 audit_logger.propagate = False
@@ -50,7 +53,9 @@ class AuditLogger:
         self.env = os.getenv("DAGSTER_AUTH_ENV", "production")
 
     def _emit(self, event: Dict[str, Any]):
-        """Emit a pure JSON event to stdout."""
+        """Emit a pure JSON event to stdout, unless audit logging is disabled."""
+        if not config.AUDIT_LOG_ENABLED:
+            return
         event["timestamp"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         event["service"] = self.service
         event["env"] = self.env

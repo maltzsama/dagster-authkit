@@ -15,6 +15,7 @@ import logging
 
 import pytest
 
+from dagster_authkit.utils import audit
 from dagster_authkit.utils.audit import (
     AuditLogger,
     log_access_control,
@@ -24,6 +25,7 @@ from dagster_authkit.utils.audit import (
     log_password_changed,
     log_rate_limit_violation,
 )
+from dagster_authkit.utils.config import AuthConfig
 
 
 @pytest.fixture
@@ -178,3 +180,54 @@ class TestAuditConvenienceFunctions:
         data = json.loads(output)
         assert data["event_type"] == "PASSWORD_CHANGED"
         assert data["self_service"] is True
+
+
+class TestAuditLogSetting:
+    """DAGSTER_AUTH_AUDIT_LOG switches audit events on and off."""
+
+    @staticmethod
+    def _capture(monkeypatch, enabled):
+        events = []
+        monkeypatch.setattr(audit.config, "AUDIT_LOG_ENABLED", enabled)
+        monkeypatch.setattr(audit.audit_logger, "info", events.append)
+        return events
+
+    @staticmethod
+    def _emit_every_kind():
+        audit.log_audit_event("USER_CREATED", "system", target="john")
+        audit.log_login_attempt("john", False, ip="10.0.0.1")
+        audit.log_logout("john")
+        audit.log_access_control("john", "POST", "/graphql", False)
+        audit.log_rate_limit_violation("john")
+        audit.log_password_changed("john", "admin")
+
+    def test_disabled_emits_nothing(self, monkeypatch):
+        events = self._capture(monkeypatch, False)
+        self._emit_every_kind()
+        assert events == []
+
+    def test_enabled_emits_every_event(self, monkeypatch):
+        events = self._capture(monkeypatch, True)
+        self._emit_every_kind()
+        assert len(events) == 6
+
+    @pytest.mark.parametrize(
+        "value, enabled",
+        [
+            (None, True),
+            ("true", True),
+            ("1", True),
+            ("", True),
+            ("false", False),
+            ("False", False),
+            (" false ", False),
+        ],
+    )
+    def test_only_false_disables(self, monkeypatch, value, enabled):
+        monkeypatch.setenv("DAGSTER_AUTH_SECRET_KEY", "x" * 32)
+        if value is None:
+            monkeypatch.delenv("DAGSTER_AUTH_AUDIT_LOG", raising=False)
+        else:
+            monkeypatch.setenv("DAGSTER_AUTH_AUDIT_LOG", value)
+
+        assert AuthConfig().AUDIT_LOG_ENABLED is enabled
