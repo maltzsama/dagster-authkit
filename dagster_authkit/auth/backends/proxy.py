@@ -277,12 +277,18 @@ class ProxyAuthBackend(AuthBackend):
         email = headers_lower.get(self.email_header.lower(), "")
         full_name = headers_lower.get(self.name_header.lower(), "") or username.capitalize()
 
-        logger.info(
-            f"✅ Proxy auth: User '{username}' authenticated\n"
-            f"   Groups: {groups}\n"
-            f"   Role: {role.name}\n"
-            f"   Email: {email or 'N/A'}\n"
-            f"   Full name: {full_name}"
+        # Per-request detail (incl. PII: email, groups) only at DEBUG.
+        logger.debug(
+            "Proxy auth: user '%s' authenticated\n"
+            "   Groups: %s\n"
+            "   Role: %s\n"
+            "   Email: %s\n"
+            "   Full name: %s",
+            username,
+            groups,
+            role.name,
+            email or "N/A",
+            full_name,
         )
 
         return AuthUser(
@@ -315,10 +321,11 @@ class ProxyAuthBackend(AuthBackend):
                 logger.debug(f"   Matched '{target_group}' → {role.name}")
                 return role
 
-        logger.warning(
-            f"⚠️  No group match found for: {groups}\n"
-            f"   Expected one of: {list(self.group_mappings.values())}\n"
-            f"   Defaulting to VIEWER role"
+        logger.warning("Proxy auth: no group mapped to a role; defaulting to VIEWER")
+        logger.debug(
+            "   Groups: %s; expected one of: %s",
+            groups,
+            list(self.group_mappings.values()),
         )
         return Role.VIEWER
 
