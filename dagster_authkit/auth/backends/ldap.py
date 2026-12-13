@@ -322,8 +322,9 @@ class LDAPAuthBackend(AuthBackend):
                 size_limit=1,
             )
 
-            if status and response:
-                return response[0]["dn"]
+            entries = [e for e in (response or []) if self._is_search_entry(e)]
+            if status and entries:
+                return entries[0]["dn"]
 
             logger.warning(f"LDAP: User '{username}' not found under base DN.")
             return None
@@ -989,8 +990,9 @@ class LDAPAuthBackend(AuthBackend):
 
                 logger.debug("LDAP: Search status: %s, response: %s", status, response)
 
-                if status and response:
-                    groups = [entry["dn"].lower() for entry in response]
+                entries = [e for e in (response or []) if self._is_search_entry(e)]
+                if status and entries:
+                    groups = [entry["dn"].lower() for entry in entries]
                     logger.debug("LDAP: Found %d groups for %s: %s", len(groups), user_dn, groups)
                     return groups
 
