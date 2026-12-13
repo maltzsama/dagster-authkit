@@ -22,6 +22,22 @@ or the browser will drop the session cookie.
 
 Requires Kubernetes 1.23+ and Helm 3.8+.
 
+### Verifying signatures
+
+Releases after 1.3.1 sign the chart and the image with
+[Cosign](https://docs.sigstore.dev/cosign/) keyless signing, from the release
+workflow. Check either one with:
+
+```bash
+cosign verify ghcr.io/maltzsama/charts/dagster-authkit:<version> \
+  --certificate-identity https://github.com/maltzsama/dagster-authkit/.github/workflows/publish.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+cosign verify ghcr.io/maltzsama/dagster-authkit:<version> \
+  --certificate-identity https://github.com/maltzsama/dagster-authkit/.github/workflows/publish.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## What gets deployed
 
 - A Deployment running `dagster-authkit` as uid 1000 with a read-only root

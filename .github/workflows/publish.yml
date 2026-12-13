@@ -73,6 +73,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless Cosign signing
 
     steps:
       - uses: actions/checkout@v4
@@ -101,6 +102,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -108,6 +110,16 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      - uses: sigstore/cosign-installer@v3
+
+      # Keyless: the certificate names this workflow and the release tag, so the
+      # image can be verified without a key (see the chart README).
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
 
   # Publishes the chart as an OCI artifact, after the image it deploys exists.
   chart:
@@ -118,6 +130,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless Cosign signing
     env:
       CHART_REPOSITORY: ghcr.io/${{ github.repository_owner }}/charts
 
@@ -131,17 +144,34 @@ jobs:
 
       - uses: oras-project/setup-oras@v1
 
+      - uses: sigstore/cosign-installer@v3
+
       - name: Log in to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           echo "$GHCR_TOKEN" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$GHCR_TOKEN" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Package and push the chart
+        id: push
         run: |
           helm package helm/dagster-authkit --destination dist
-          helm push dist/dagster-authkit-*.tgz "oci://$CHART_REPOSITORY"
+          helm push dist/dagster-authkit-*.tgz "oci://$CHART_REPOSITORY" 2>&1 | tee push.log
+          digest=$(grep -oE 'sha256:[0-9a-f]{64}' push.log | head -n 1)
+          if [ -z "$digest" ]; then
+            echo "Could not read the chart digest from helm push" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # Artifact Hub shows a chart version as "Signed" when it finds a Cosign
+      # signature for it in the registry.
+      - name: Sign the chart
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$CHART_REPOSITORY/dagster-authkit@$DIGEST"
 
       # Artifact Hub reads repository ownership from this special tag.
       - name: Push Artifact Hub repository metadata
