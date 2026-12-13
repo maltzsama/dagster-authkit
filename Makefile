@@ -103,7 +103,8 @@ test-cov: check-venv
 # Lint code
 lint: check-venv
 	@echo "🔍 Checking code quality..."
-	@uv run ruff check dagster_authkit/ tests/ || true
+	@uv run ruff check dagster_authkit/ tests/
+	@# Formatting is reported but not enforced (CI does not check it either)
 	@uv run black --check dagster_authkit/ tests/ || true
 	@echo "✅ Lint check complete"
 
