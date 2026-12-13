@@ -5,28 +5,70 @@ name: LDAP AD Integration
 # request on PR #37 ("provide integration validation against Active Directory
 # before merging the nested-group feature"). See tests/integration/ad/README.md.
 #
-# Not run on every PR: spinning up a privileged, full AD domain controller is
-# noticeably heavier and slower than the rest of the suite, so this runs on a
-# schedule, on demand, and opt-in per PR via the "needs-ad-validation" label.
+# Runs on pull requests that change the LDAP backend or these tests, on any pull
+# request labelled "needs-ad-validation", weekly, and on demand. It needs a
+# privileged domain controller, so it is not part of the main CI workflow.
 on:
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * 1' # weekly, Monday 06:00 UTC
   pull_request:
-    types: [labeled]
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ldap-ad-${{ github.event.pull_request.number || github.run_id }}
+  # Only a new push replaces a running check; adding another label must not cancel it.
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
 jobs:
+  changes:
+    name: Detect LDAP changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      ldap: ${{ steps.diff.outputs.ldap }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare with the base branch
+        id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --name-only "$BASE_SHA...$HEAD_SHA" \
+              | grep -qE '^(dagster_authkit/auth/backends/ldap\.py|tests/integration/(ad/|test_ldap_ad_live\.py)|\.github/workflows/ldap-ad-integration\.yml)'; then
+            echo "ldap=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ldap=false" >> "$GITHUB_OUTPUT"
+          fi
+
   ad-integration:
     name: LDAP backend vs. a real Active Directory
-    if: github.event_name != 'pull_request' || github.event.label.name == 'needs-ad-validation'
+    needs: changes
+    # Outside pull requests "changes" is skipped, so always() lets this job run.
+    # On a pull request: a label event runs it only for the opt-in label; any
+    # other event runs it when the LDAP code or these tests changed.
+    if: >-
+      always() && (
+        github.event_name != 'pull_request' ||
+        (github.event.action == 'labeled' && github.event.label.name == 'needs-ad-validation') ||
+        (github.event.action != 'labeled' && needs.changes.outputs.ldap == 'true')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,7 +76,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: pip install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
 
       - name: Install dependencies
         run: uv pip install --system -e '.[dev,ldap]'
@@ -71,7 +116,7 @@ jobs:
           AUTHKIT_TEST_AD_BASE_DN: DC=authkit,DC=test
           AUTHKIT_TEST_AD_BIND_DN: AUTHKIT\Administrator
           AUTHKIT_TEST_AD_BIND_PASSWORD: Passw0rd123!
-        run: uv run pytest tests/integration/test_ldap_ad_live.py -v
+        run: python -m pytest tests/integration/test_ldap_ad_live.py -v
 
       - name: Domain controller logs (on failure)
         if: failure()
