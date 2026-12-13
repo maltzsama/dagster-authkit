@@ -154,17 +154,16 @@ dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
 
 Session cookies are marked `Secure` by default, so serve the UI over HTTPS. To test over plain HTTP, set `DAGSTER_AUTH_COOKIE_SECURE=false`.
 
-**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses:
-
-The login redirect is the proxy's job (in Authelia, `authelia_url`): AuthKit answers `401` to requests without the user header, so it has no login URL setting. `DAGSTER_AUTH_PROXY_LOGOUT_URL` is where the **Sign Out** link sends the browser.
+**Proxy mode** (Authelia, OAuth2 Proxy) trusts the user headers sent by the proxy, so it does not start until you list the proxy's IP addresses. Keep the same `DAGSTER_AUTH_SECRET_KEY` exported above:
 
 ```bash
-export DAGSTER_AUTH_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export DAGSTER_AUTH_BACKEND=proxy
 export DAGSTER_AUTH_PROXY_TRUSTED_IPS=10.0.0.5  # exact IPs, comma-separated (no CIDR ranges)
 export DAGSTER_AUTH_PROXY_LOGOUT_URL=https://auth.yourcompany.com/logout
 dagster-authkit -f your_pipeline.py -h 0.0.0.0 -p 3000
 ```
+
+The login redirect is the proxy's job (in Authelia, `authelia_url`): AuthKit answers `401` to requests without the user header, so it has no login URL setting. `DAGSTER_AUTH_PROXY_LOGOUT_URL` is where the **Sign Out** link sends the browser.
 
 ### ☸️ Helm (Kubernetes)
 
@@ -302,7 +301,7 @@ Group DNs are compared case-insensitively, ignoring whitespace around `,` and `=
 | **Redis** | Native `redis` | **Stable** | Session Storage + Distributed Rate Limiting. |
 | **LDAP** | `ldap3` library | **Experimental** | Active Directory / OpenLDAP. Community maintained. |
 | **Proxy** | Header-based | **Stable** | Authelia, OAuth2 Proxy, Traefik, Caddy. |
-| **OpenID Connect**| Header-based | **Experimental** | OIDC providers (Google, GitHub, Okta, Keycloak) only through a proxy such as **Authelia**, in proxy mode. There is no native OAuth/OIDC backend: `DAGSTER_AUTH_BACKEND=oauth` is a placeholder that fails to initialize. |
+| **OpenID Connect**| Header-based | **Experimental** | OIDC providers (Google, GitHub, Okta, Keycloak) only through a proxy such as **Authelia**, in proxy mode. There is no native OAuth/OIDC backend: `DAGSTER_AUTH_BACKEND=oauth` is a placeholder: the server starts with a warning, and every login fails. |
 
 **Redis sessions with the SQL backend:** each Redis session stores the user's `session_version`, and every request compares it with the database (the value is cached per process for 10 s). A password, role or deactivation change bumps the version and deletes the user's Redis sessions right away (if the process making the change, the CLI included, has `DAGSTER_AUTH_REDIS_URL` set), so a session the delete missed (a Redis error, a login racing the change) is still rejected within those 10 s. The check fails closed: while the database is unreachable, a Redis session is rejected once its cached version (at most 10 s old) has expired, instead of being trusted. Logout deletes the session from Redis even during a database outage. Sessions created before this check existed carry no version: they are not checked, so only the delete ends them.
 
@@ -369,9 +368,10 @@ The token goes through the same RBAC as any user, so a `VIEWER` token can run qu
 |----------|---------|-------------|
 | `DAGSTER_AUTH_LDAP_SERVER` | – | Required, e.g. `ldap://ldap.example.com:389`. |
 | `DAGSTER_AUTH_LDAP_BASE_DN` | – | Required. Base of the user search. |
-| `DAGSTER_AUTH_LDAP_BIND_DN` / `_BIND_PASSWORD` | – | Service account used to search the directory. |
+| `DAGSTER_AUTH_LDAP_BIND_DN` / `DAGSTER_AUTH_LDAP_BIND_PASSWORD` | – | Service account used to search the directory. |
 | `DAGSTER_AUTH_LDAP_USER_FILTER` | `(uid={username})` | Filter that finds the user. |
 | `DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE` | – | User attribute holding a role name, used when no group matches. |
+| `DAGSTER_AUTH_LDAP_TIMEOUT` | `10` | Seconds to wait for the LDAP server, both to connect and for each response. |
 
 ---
 
