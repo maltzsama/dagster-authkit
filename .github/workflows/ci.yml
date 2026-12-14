@@ -159,7 +159,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
 
       - name: Install dependencies
-        run: uv pip install --system mkdocs mkdocs-material 'mkdocstrings[python]'
+        run: uv pip install --system mkdocs mkdocs-material 'mkdocstrings[python]' ruff
 
       # Same build the Docs workflow publishes after a merge; --strict fails on
       # broken links and missing pages instead of only warning.
