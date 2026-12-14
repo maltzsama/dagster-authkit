@@ -48,6 +48,9 @@ jobs:
       - name: Check formatting (ruff format)
         run: ruff format --check .
 
+      - name: Check the lockfile matches pyproject.toml
+        run: uv lock --check
+
   test:
     name: Test Python ${{ matrix.python-version }} / Dagster ${{ matrix.dagster-version }}
     runs-on: ubuntu-latest

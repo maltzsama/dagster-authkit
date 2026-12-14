@@ -21,7 +21,6 @@ dist/
 poetry.lock
 Pipfile.lock
 pdm.lock
-uv.lock
 __pypackages__/
 
 # Testing and coverage
@@ -63,5 +62,4 @@ Thumbs.db
 
 tmp/
 *.db
-uv.lock
 site/

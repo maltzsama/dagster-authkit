@@ -62,7 +62,7 @@ dependencies = [
 sqlite = ["bcrypt>=5.0.0"]
 postgresql = ["psycopg2-binary>=2.9.9", "bcrypt>=5.0.0"]
 mysql = ["mysql-connector-python>=8.0.33", "bcrypt>=5.0.0"]
-mariadb = ["mariadb>=1.1.8", "bcrypt>=5.0.0"]
+mariadb = ["mariadb>=1.1.15", "bcrypt>=5.0.0"]
 
 # Session & Cache
 redis = ["redis>=7.1.0"]
@@ -71,7 +71,7 @@ redis = ["redis>=7.1.0"]
 ldap = ["ldap3>=2.9.0"]
 
 # Future Backends (Maintained as requested)
-oauth = ["authlib>=1.2.0", "httpx>=0.24.0"]
+oauth = ["authlib>=1.9.1", "httpx>=0.24.0"]
 
 # Development & Testing
 dev = [
