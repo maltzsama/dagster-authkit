@@ -277,9 +277,7 @@ class TestProxyAuthLogging:
 
         self._assert_no_pii(caplog.records)
         # Detail is still available at DEBUG (proves records are captured).
-        debug_text = " ".join(
-            r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
-        )
+        debug_text = " ".join(r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)
         assert self.EMAIL in debug_text
         assert "payroll-team" in debug_text
 

@@ -74,7 +74,9 @@ class TestHandleUserManagement:
 
     def test_init_db_with_admin(self, dsn, capsys):
         with (
-            patch.object(sys, "argv", ["dagster-authkit", "init-db", "--db-path", dsn, "--with-admin"]),
+            patch.object(
+                sys, "argv", ["dagster-authkit", "init-db", "--db-path", dsn, "--with-admin"]
+            ),
             patch("getpass.getpass", return_value="adminpass"),
             patch("builtins.input", return_value="admin"),
         ):
@@ -85,7 +87,18 @@ class TestHandleUserManagement:
 
     def test_add_user(self, dsn, capsys):
         with patch.object(
-            sys, "argv", ["dagster-authkit", "add-user", "charlie", "--password", "secret", "--editor", "--db-path", dsn]
+            sys,
+            "argv",
+            [
+                "dagster-authkit",
+                "add-user",
+                "charlie",
+                "--password",
+                "secret",
+                "--editor",
+                "--db-path",
+                dsn,
+            ],
         ):
             rc = cli_tools.handle_user_management()
         assert rc == 0
@@ -94,7 +107,19 @@ class TestHandleUserManagement:
 
     def test_add_user_invalid_role(self, dsn, capsys):
         with patch.object(
-            sys, "argv", ["dagster-authkit", "add-user", "eve", "--password", "x", "--role", "SUPERUSER", "--db-path", dsn]
+            sys,
+            "argv",
+            [
+                "dagster-authkit",
+                "add-user",
+                "eve",
+                "--password",
+                "x",
+                "--role",
+                "SUPERUSER",
+                "--db-path",
+                dsn,
+            ],
         ):
             rc = cli_tools.handle_user_management()
         assert rc == 1
@@ -118,7 +143,17 @@ class TestHandleUserManagement:
 
     def test_change_password(self, capsys, populated):
         with patch.object(
-            sys, "argv", ["dagster-authkit", "change-password", "alice", "--password", "newpass", "--db-path", populated]
+            sys,
+            "argv",
+            [
+                "dagster-authkit",
+                "change-password",
+                "alice",
+                "--password",
+                "newpass",
+                "--db-path",
+                populated,
+            ],
         ):
             rc = cli_tools.handle_user_management()
         assert rc == 0
@@ -127,7 +162,9 @@ class TestHandleUserManagement:
 
     def test_change_password_user_not_found(self, dsn, capsys):
         with patch.object(
-            sys, "argv", ["dagster-authkit", "change-password", "nobody", "--password", "x", "--db-path", dsn]
+            sys,
+            "argv",
+            ["dagster-authkit", "change-password", "nobody", "--password", "x", "--db-path", dsn],
         ):
             rc = cli_tools.handle_user_management()
         assert rc == 1
@@ -136,7 +173,9 @@ class TestHandleUserManagement:
 
     def test_delete_user(self, capsys, populated):
         with patch.object(
-            sys, "argv", ["dagster-authkit", "delete-user", "alice", "--yes", "--db-path", populated]
+            sys,
+            "argv",
+            ["dagster-authkit", "delete-user", "alice", "--yes", "--db-path", populated],
         ):
             rc = cli_tools.handle_user_management()
         assert rc == 0
@@ -154,7 +193,9 @@ class TestHandleUserManagement:
 
     def test_change_role(self, capsys, populated):
         with patch.object(
-            sys, "argv", ["dagster-authkit", "change-role", "alice", "VIEWER", "--db-path", populated]
+            sys,
+            "argv",
+            ["dagster-authkit", "change-role", "alice", "VIEWER", "--db-path", populated],
         ):
             rc = cli_tools.handle_user_management()
         assert rc == 0
@@ -242,8 +283,16 @@ class TestInitDBCommand:
 class TestAddUserCommand:
     def test_password_mismatch(self, dsn, capsys):
         args = MagicMock(
-            username="u", password=None, email="", full_name="", db_path=dsn,
-            admin=False, editor=False, launcher=False, viewer=False, role=None,
+            username="u",
+            password=None,
+            email="",
+            full_name="",
+            db_path=dsn,
+            admin=False,
+            editor=False,
+            launcher=False,
+            viewer=False,
+            role=None,
         )
         with patch("getpass.getpass", side_effect=["sekret", "wrong"]):
             rc = cli_tools.add_user_command(args)
@@ -254,8 +303,16 @@ class TestAddUserCommand:
     def test_existing_user_succeeds(self, dsn, backend, capsys):
         backend.add_user("alice", "p", Role.ADMIN)
         args = MagicMock(
-            username="alice", password="x", email="", full_name="", db_path=dsn,
-            admin=False, editor=False, launcher=False, viewer=False, role=None,
+            username="alice",
+            password="x",
+            email="",
+            full_name="",
+            db_path=dsn,
+            admin=False,
+            editor=False,
+            launcher=False,
+            viewer=False,
+            role=None,
         )
         rc = cli_tools.add_user_command(args)
         assert rc == 1
@@ -284,7 +341,13 @@ class TestDeleteUserCommand:
 @patch("dagster_authkit.cli.main.verify_patches", return_value=True)
 class TestMain:
     def test_sql_bootstrap_called(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         with (
             patch.object(sys, "argv", ["dagster-authkit", "-w", "workspace.yaml"]),
@@ -295,20 +358,32 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "sql"}
             try:
                 from dagster_authkit.cli.main import main
+
                 main()
             except SystemExit:
                 pass
         mock_backend.assert_called_once()
 
     def test_management_command_intercepted(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         with (
-            patch.object(sys, "argv", ["dagster-authkit", "list-users", "--db-path", "sqlite:///:memory:"]),
-            patch("dagster_authkit.cli.cli_tools.handle_user_management", return_value=0) as mock_hm,
+            patch.object(
+                sys, "argv", ["dagster-authkit", "list-users", "--db-path", "sqlite:///:memory:"]
+            ),
+            patch(
+                "dagster_authkit.cli.cli_tools.handle_user_management", return_value=0
+            ) as mock_hm,
         ):
             try:
                 from dagster_authkit.cli.main import main
+
                 main()
             except SystemExit:
                 pass
@@ -316,19 +391,35 @@ class TestMain:
         mock_compat.assert_not_called()
 
     def test_management_command_exception(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         with (
             patch.object(sys, "argv", ["dagster-authkit", "init-db"]),
-            patch("dagster_authkit.cli.cli_tools.handle_user_management", side_effect=RuntimeError("boom")),
+            patch(
+                "dagster_authkit.cli.cli_tools.handle_user_management",
+                side_effect=RuntimeError("boom"),
+            ),
         ):
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 1
 
     def test_compatibility_failure_exits(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_compat.return_value = (False, "Dagster too old")
         with (
@@ -339,12 +430,19 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 1
         mock_compat.assert_called_once()
 
     def test_patch_verification_fails(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_verify.return_value = False
         with (
@@ -355,11 +453,18 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 1
 
     def test_patch_exception(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_apply.side_effect = RuntimeError("Patch failed")
         with (
@@ -370,14 +475,22 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 1
 
     def test_delegates_to_modern_dagster_cli(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_dagster_main = MagicMock()
         import dagster_webserver.cli
+
         with (
             patch.object(sys, "argv", ["dagster-authkit", "-w", "workspace.yaml"]),
             patch("dagster_authkit.cli.main.config") as mock_config,
@@ -387,13 +500,20 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             try:
                 from dagster_authkit.cli.main import main
+
                 main()
             except SystemExit:
                 pass
         mock_dagster_main.assert_called_once()
 
     def test_falls_back_to_legacy_dagit(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_dagit_main = MagicMock()
 
@@ -411,23 +531,34 @@ class TestMain:
             patch.object(sys, "argv", ["dagster-authkit", "-w", "workspace.yaml"]),
             patch("dagster_authkit.cli.main.config") as mock_config,
             patch.object(builtins, "__import__", mock_import),
-            patch.dict("sys.modules", {
-                "dagster_webserver.cli": None,
-                "dagit": MagicMock(),
-                "dagit.cli": dagit_cli_mod,
-            }, clear=False),
+            patch.dict(
+                "sys.modules",
+                {
+                    "dagster_webserver.cli": None,
+                    "dagit": MagicMock(),
+                    "dagit.cli": dagit_cli_mod,
+                },
+                clear=False,
+            ),
         ):
             mock_config.AUTH_BACKEND = "dummy"
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             try:
                 from dagster_authkit.cli.main import main
+
                 main()
             except SystemExit:
                 pass
         mock_dagit_main.assert_called_once()
 
     def test_cli_not_found_exits(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         original_import = builtins.__import__
 
@@ -447,14 +578,23 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 1
 
     def test_system_exit_2_prints_friendly_message(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging, capsys
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
+        capsys,
     ):
         mock_dagster_main = MagicMock(side_effect=SystemExit(2))
         import dagster_webserver.cli
+
         with (
             patch.object(sys, "argv", ["dagster-authkit", "-w", "workspace.yaml"]),
             patch("dagster_authkit.cli.main.config") as mock_config,
@@ -464,16 +604,24 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 2
         captured = capsys.readouterr()
         assert "Missing arguments" in captured.out or "You must provide" in captured.out
 
     def test_unexpected_exception_exits(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_dagster_main = MagicMock(side_effect=RuntimeError("Unexpected crash"))
         import dagster_webserver.cli
+
         with (
             patch.object(sys, "argv", ["dagster-authkit", "-w", "workspace.yaml"]),
             patch("dagster_authkit.cli.main.config") as mock_config,
@@ -483,11 +631,18 @@ class TestMain:
             mock_config.__dict__ = {"AUTH_BACKEND": "dummy"}
             with pytest.raises(SystemExit) as exc:
                 from dagster_authkit.cli.main import main
+
                 main()
         assert exc.value.code == 1
 
     def test_show_secrets_forwarded_and_logged_as_warning(
-        self, mock_verify, mock_apply, mock_compat, mock_print_summary, mock_print_banner, mock_logging
+        self,
+        mock_verify,
+        mock_apply,
+        mock_compat,
+        mock_print_summary,
+        mock_print_banner,
+        mock_logging,
     ):
         mock_logger = mock_logging.return_value
         mock_dagster_main = MagicMock()

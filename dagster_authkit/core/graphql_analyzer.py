@@ -107,8 +107,12 @@ class GraphQLMutationAnalyzer:
         return mutations
 
     @staticmethod
-    def _collect_field_names(selection, mutations: Set[str], fragments: dict,
-                              _visited_fragments: Optional[Set[str]] = None):
+    def _collect_field_names(
+        selection,
+        mutations: Set[str],
+        fragments: dict,
+        _visited_fragments: Optional[Set[str]] = None,
+    ):
         """
         Recursively collect field names from selections, traversing fragments.
 

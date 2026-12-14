@@ -8,7 +8,6 @@ Covers:
 - Invalid/unparseable query handling
 """
 
-
 from dagster_authkit.core.graphql_analyzer import GraphQLMutationAnalyzer
 
 

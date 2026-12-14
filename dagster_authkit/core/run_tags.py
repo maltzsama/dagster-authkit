@@ -341,7 +341,9 @@ class _Rewriter:
                 # value to merge our tag into, but we can still attribute the run by
                 # materializing an empty object/list literal in its place and recursing,
                 # rather than silently leaving the run untagged.
-                empty: ValueNode = ListValueNode(values=()) if is_list else ObjectValueNode(fields=())
+                empty: ValueNode = (
+                    ListValueNode(values=()) if is_list else ObjectValueNode(fields=())
+                )
                 return self._ast_apply(empty, path, is_list)
             self._set_var(node.name.value, self._py_apply(current, path, is_list))
             return node

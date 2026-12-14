@@ -226,9 +226,7 @@ class DagsterAuthMiddleware:
             queries = self._normalize_graphql_items(graphql_data)
 
             if not queries and graphql_data:
-                logger.warning(
-                    f"Rejected GraphQL batch with invalid items from {user.username}"
-                )
+                logger.warning(f"Rejected GraphQL batch with invalid items from {user.username}")
                 response = Response(
                     content='{"errors":[{"message":"Invalid GraphQL request format"}]}',
                     status_code=400,
@@ -346,6 +344,7 @@ class DagsterAuthMiddleware:
     async def _passthrough(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Pass the request to the inner app. send is already wrapped with security headers."""
         import time
+
         start = time.monotonic()
         try:
             await self.app(scope, receive, send)

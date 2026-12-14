@@ -268,7 +268,7 @@ class RedisRateLimiter(RateLimiterBackend):
             logger.info(f"✅ RedisRateLimiter initialized (distributed, url={display_url})")
         except ImportError:
             raise RuntimeError(
-                "Redis rate limiting requires 'redis' package.\n" "Install with: pip install redis"
+                "Redis rate limiting requires 'redis' package.\nInstall with: pip install redis"
             )
         except Exception as e:
             raise RuntimeError(f"Failed to connect to Redis: {e}")
@@ -287,8 +287,7 @@ class RedisRateLimiter(RateLimiterBackend):
 
             if is_limited:
                 logger.warning(
-                    f"Rate limit triggered for '{identifier}': "
-                    f"{attempts}/{max_attempts} attempts"
+                    f"Rate limit triggered for '{identifier}': {attempts}/{max_attempts} attempts"
                 )
 
             return is_limited, attempts
@@ -328,8 +327,7 @@ class RedisRateLimiter(RateLimiterBackend):
 
             if limited:
                 logger.warning(
-                    f"Rate limit triggered for '{identifier}': "
-                    f"{count}/{max_attempts} attempts"
+                    f"Rate limit triggered for '{identifier}': {count}/{max_attempts} attempts"
                 )
 
             return limited, count
@@ -437,9 +435,7 @@ class RateLimiter:
         if not self.enabled:
             return False, 0
 
-        return self.backend.check_and_record(
-            identifier, self.max_attempts, self.window_seconds
-        )
+        return self.backend.check_and_record(identifier, self.max_attempts, self.window_seconds)
 
     def record_attempt(self, identifier: str) -> int:
         """

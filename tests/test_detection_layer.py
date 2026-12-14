@@ -17,10 +17,12 @@ def _mock_starlette_middleware(monkeypatch):
     """Starlette 1.3.1 Middleware has .cls/.args/.kwargs, not .func.
     Mock it so the compatibility check passes (or fails predictably)."""
     import starlette.middleware
+
     mw_instance = MagicMock()
     mw_instance.cls = object()
     monkeypatch.setattr(
-        starlette.middleware, "Middleware",
+        starlette.middleware,
+        "Middleware",
         lambda *args, **kwargs: mw_instance,
     )
 
@@ -55,6 +57,7 @@ class TestVerifyCompatibility:
 
     def test_missing_webserver_export(self, monkeypatch):
         import dagster_webserver.webserver
+
         monkeypatch.delattr(dagster_webserver.webserver, "DagsterWebserver", raising=False)
         ok, err = verify_dagster_api_compatibility()
         assert ok is False
@@ -64,6 +67,7 @@ class TestVerifyCompatibility:
         from unittest.mock import Mock
 
         import dagster_webserver.webserver
+
         fake_cls = Mock(spec=["build_middleware"])
         fake_cls.build_middleware = MagicMock()
         monkeypatch.setattr(dagster_webserver.webserver, "DagsterWebserver", fake_cls)
@@ -92,10 +96,12 @@ class TestVerifyCompatibility:
     def test_starlette_middleware_cls_supported(self, monkeypatch):
         """Starlette exposes Middleware.cls (not .func); check must pass."""
         import starlette.middleware
+
         mw_instance = MagicMock()
         mw_instance.cls = object()
         monkeypatch.setattr(
-            starlette.middleware, "Middleware",
+            starlette.middleware,
+            "Middleware",
             lambda *args, **kwargs: mw_instance,
         )
 

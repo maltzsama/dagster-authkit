@@ -69,10 +69,12 @@ def apply_patches() -> None:
             routes_list = original_build_routes(self)
 
             auth_routes = create_auth_routes()
-            auth_routes.routes.extend([
-                Route("/health", health_endpoint, methods=["GET"]),
-                Route("/metrics", metrics_endpoint, methods=["GET"]),
-            ])
+            auth_routes.routes.extend(
+                [
+                    Route("/health", health_endpoint, methods=["GET"]),
+                    Route("/metrics", metrics_endpoint, methods=["GET"]),
+                ]
+            )
 
             routes_list.insert(0, Mount("/auth", routes=auth_routes.routes))
             return routes_list
@@ -93,8 +95,6 @@ def apply_patches() -> None:
         # cannot invoke as a Response (Bug 1: HTTP 500 on Dagster 1.13.8).
         async def patched_index_html(self, request: Request):
             return await _inject_resilient_ui(self, request)
-
-
 
         webserver_module.DagsterWebserver.index_html_endpoint = patched_index_html
         logger.info("Resilient UI injection patched")
@@ -128,7 +128,8 @@ async def _inject_resilient_ui(self, request: Request) -> HTMLResponse:
     # None — silently skipping injection. Check both access patterns defensively.
     _raw_state = request.scope.get("state")
     user = (
-        _raw_state.get("user") if isinstance(_raw_state, dict)
+        _raw_state.get("user")
+        if isinstance(_raw_state, dict)
         else getattr(request.state, "user", None)
     )
 

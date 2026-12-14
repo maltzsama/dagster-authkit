@@ -26,10 +26,7 @@ from dagster_authkit.utils.config import config
 
 
 def _get_header_dict(headers):
-    return {
-        k.decode("latin-1"): v.decode("latin-1")
-        for k, v in (headers or [])
-    }
+    return {k.decode("latin-1"): v.decode("latin-1") for k, v in (headers or [])}
 
 
 # ---------------------------------------------------------------------------
@@ -561,9 +558,7 @@ class TestServiceToken:
     async def test_wrong_token_returns_401_and_audits(self):
         """A wrong token should be rejected and recorded in the audit log."""
         with patch("dagster_authkit.core.middleware.log_login_attempt") as mock_audit:
-            scope, sent_messages = await self._run(
-                [(b"dagster-cloud-api-token", b"x" * 32)]
-            )
+            scope, sent_messages = await self._run([(b"dagster-cloud-api-token", b"x" * 32)])
 
         assert scope is None
         assert sent_messages[0]["status"] == 401
@@ -613,7 +608,9 @@ class TestServiceToken:
         with patch("dagster_authkit.core.middleware.log_access_control") as mock_audit:
             scope, sent_messages = await self._run(
                 [(b"dagster-cloud-api-token", self.TOKEN.encode())],
-                body={"query": "mutation { launchPipelineExecution(executionParams: {}) { __typename } }"},
+                body={
+                    "query": "mutation { launchPipelineExecution(executionParams: {}) { __typename } }"
+                },
             )
 
         assert scope is None
@@ -1334,11 +1331,13 @@ class TestHelpers:
             captured.append(message)
 
         wrapped_send = DagsterAuthMiddleware._inject_headers_send(mock_send)
-        await wrapped_send({
-            "type": "http.response.start",
-            "status": 200,
-            "headers": [(b"content-type", b"text/html")],
-        })
+        await wrapped_send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/html")],
+            }
+        )
 
         headers = _get_header_dict(captured[0].get("headers", []))
         expected = SecurityHardening.get_security_headers()

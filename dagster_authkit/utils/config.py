@@ -186,7 +186,9 @@ class AuthConfig:
         self.DAGSTER_AUTH_LDAP_REQUIRE_GROUP = (
             os.getenv("DAGSTER_AUTH_LDAP_REQUIRE_GROUP", "false").lower() == "true"
         )
-        self.DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE = os.getenv("DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE")
+        self.DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE = os.getenv(
+            "DAGSTER_AUTH_LDAP_USERNAME_ATTRIBUTE"
+        )
         self.DAGSTER_AUTH_LDAP_TIMEOUT = os.getenv("DAGSTER_AUTH_LDAP_TIMEOUT", "10")
 
         # Run attribution (tags runs and backfills with the launching user). Opt-in: off by
@@ -266,7 +268,9 @@ class AuthConfig:
         )
         # Must be an RFC 7230 field-name: anything else can never match a request
         # header, and non-Latin-1 names make the header lookup raise per request.
-        if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", self.DAGSTER_AUTH_SERVICE_TOKEN_HEADER):
+        if not re.fullmatch(
+            r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", self.DAGSTER_AUTH_SERVICE_TOKEN_HEADER
+        ):
             raise ValueError(
                 "Invalid DAGSTER_AUTH_SERVICE_TOKEN_HEADER: "
                 f"{self.DAGSTER_AUTH_SERVICE_TOKEN_HEADER!r}. "
