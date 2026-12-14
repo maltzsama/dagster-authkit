@@ -48,6 +48,9 @@ jobs:
       - name: Check formatting (ruff format)
         run: ruff format --check .
 
+      - name: Check the lockfile matches pyproject.toml
+        run: uv lock --check
+
   test:
     name: Test Python ${{ matrix.python-version }} / Dagster ${{ matrix.dagster-version }}
     runs-on: ubuntu-latest
@@ -55,8 +58,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every Python version pyproject.toml accepts (requires-python >=3.10,<3.15).
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
+        # Every Python version pyproject.toml accepts (requires-python >=3.11,<3.15).
+        python-version: ['3.11', '3.12', '3.13', '3.14']
         # Oldest and newest Dagster versions we claim to support (see pyproject.toml).
         # Run attribution rewrites GraphQL requests against Dagster's schema, so a
         # version bump there can silently break it; pin both ends to catch that.
@@ -64,8 +67,6 @@ jobs:
         exclude:
           # The version matrix only needs to run on one Python version; skip the rest
           # to keep the job count down.
-          - python-version: '3.11'
-            dagster-version: '1.10.8'
           - python-version: '3.12'
             dagster-version: '1.10.8'
           - python-version: '3.13'
