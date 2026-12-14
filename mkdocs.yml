@@ -27,6 +27,7 @@ theme:
 nav:
   - Home: index.md
   - Changelog: CHANGELOG.md
+  - Security: SECURITY.md
   - API Reference:
       - Package: api/dagster_authkit.md
       - Config: api/config.md

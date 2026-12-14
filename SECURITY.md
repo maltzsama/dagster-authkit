@@ -72,4 +72,5 @@ Out of scope:
 Some of the sharpest edges in a self-hosted auth layer are configuration, not code: set a
 real `DAGSTER_AUTH_SECRET_KEY`, terminate TLS in front of the webserver, pin
 `DAGSTER_AUTH_TRUSTED_PROXIES` to your proxy or load balancer, and keep both AuthKit and
-Dagster patched. The settings are documented in the [README](README.md).
+Dagster patched. The settings are documented in the
+[README](https://github.com/maltzsama/dagster-authkit#readme).
