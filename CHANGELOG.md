@@ -9,6 +9,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [1.3.2](https://github.com/maltzsama/dagster-authkit/compare/v1.3.1...v1.3.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** patched dependency tree, tracked uv.lock, Python 3.10 dropped ([c6c51a2](https://github.com/maltzsama/dagster-authkit/commit/c6c51a205dfe77ad10444c64222503b15df3f493))
+* **deps:** resolve the dependency tree onto patched releases and track uv.lock ([ca07ed7](https://github.com/maltzsama/dagster-authkit/commit/ca07ed75dcda9afc638bbcefb241eb422e315a42))
+* **docs:** repair README links that break on the docs site ([e113e96](https://github.com/maltzsama/dagster-authkit/commit/e113e969c5b7cb402c57c4aea3618d58caadccdf))
+* **release:** make release-please update uv.lock (repairs [#67](https://github.com/maltzsama/dagster-authkit/issues/67)) ([4efbbad](https://github.com/maltzsama/dagster-authkit/commit/4efbbad0233edf24817285e0c4e0c674fc3be455))
+* **release:** update uv.lock via a generic marker instead of the toml updater ([6f88dfa](https://github.com/maltzsama/dagster-authkit/commit/6f88dfaf5ede3f97752507f7c74cd05bb1f10045))
+
+
+### Documentation
+
+* add a security policy ([8226f09](https://github.com/maltzsama/dagster-authkit/commit/8226f0988bf0917a9c879b080175b32f06a5f837))
+* explain the bcrypt pre-hash and dismiss the two CodeQL alerts ([8a06030](https://github.com/maltzsama/dagster-authkit/commit/8a06030e3c729cf2579ab3adf835cf74d6bc3d33))
+* explain the bcrypt pre-hash behind the CodeQL alert ([419c2b4](https://github.com/maltzsama/dagster-authkit/commit/419c2b4f83804d7c8f591cbf60ea194c8dfbfddb))
+* fix the docs build broken by the security policy link ([68bfdba](https://github.com/maltzsama/dagster-authkit/commit/68bfdba80d7641cea15267a614c0300e0b416b0b))
+
+
+### Continuous Integration
+
+* enforce ruff formatting and run lint as its own job ([5a89f88](https://github.com/maltzsama/dagster-authkit/commit/5a89f8855fa3b1266cc7a985861a38fa302dfd3a))
+* gate on ruff formatting, run lint as its own job, surface dep bumps in the changelog ([c7edb9d](https://github.com/maltzsama/dagster-authkit/commit/c7edb9daf145128a46dd860e94e1f9e557361a66))
+* let mkdocstrings format signatures with ruff ([7f1875c](https://github.com/maltzsama/dagster-authkit/commit/7f1875ce2ddc539b15acca50757ba41627e83215))
+* **release:** bump the version inside uv.lock in the release PR ([8ced092](https://github.com/maltzsama/dagster-authkit/commit/8ced092afbe8fe937e8a878bcd652a6839639d5b))
+* **release:** keep the version inside uv.lock in sync with the release PR ([7f695af](https://github.com/maltzsama/dagster-authkit/commit/7f695af0501170da295f907f742087adff8e7c43))
+
+
+### Miscellaneous
+
+* add Dependabot and make `make lint` fail on ruff errors ([833bbc7](https://github.com/maltzsama/dagster-authkit/commit/833bbc7ebcda44cce6c95800e611e8e3b8470bae))
+* **ci:** run skipped tests, cover Python 3.13 and 3.14, sign releases ([ca1a42e](https://github.com/maltzsama/dagster-authkit/commit/ca1a42e8205f0184484d22312914eafb00d82f39))
+* **ci:** run the Active Directory tests on pull requests that change LDAP ([c9414bb](https://github.com/maltzsama/dagster-authkit/commit/c9414bbd0080b70ac5cf721d2b91898125f4aa67))
+* **ci:** run the Redis and docs checks and test Python 3.13 and 3.14 ([aef5c44](https://github.com/maltzsama/dagster-authkit/commit/aef5c4471d09bacbaa2cb0c8e6c2e45e871dd4a0))
+* **deps:** bump python from 3.11-slim to 3.13-slim ([e9350ab](https://github.com/maltzsama/dagster-authkit/commit/e9350abeebe2bb126398cc4a08cb73610b753177))
+* **deps:** bump python from 3.11-slim to 3.13-slim ([15bb48a](https://github.com/maltzsama/dagster-authkit/commit/15bb48a9efcd4d8333ac11502e9ae56524bfe9f7))
+* **deps:** bump the actions group with 13 updates ([912a093](https://github.com/maltzsama/dagster-authkit/commit/912a093992d72974389f2e8be9863e4e94e7063e))
+* **deps:** bump the actions group with 13 updates ([a7d1402](https://github.com/maltzsama/dagster-authkit/commit/a7d1402fe819b414d62ba528c63508c7dab0026a))
+* **deps:** drop Python 3.10, which is end-of-life ([6902b4c](https://github.com/maltzsama/dagster-authkit/commit/6902b4cf20908d620a38afe9f5941edeb50d3eaa))
+* **release:** sign the Helm chart and the image with Cosign ([402d507](https://github.com/maltzsama/dagster-authkit/commit/402d50798f6f784ff4aab8ec17b2b73852a4415e))
+* **release:** surface dependency and CI commits in the changelog ([6fede1a](https://github.com/maltzsama/dagster-authkit/commit/6fede1a07e44cf106de326bf36cb075ce9294121))
+
 ## [1.3.1](https://github.com/maltzsama/dagster-authkit/compare/v1.3.0...v1.3.1) (2026-12-13)
 
 
