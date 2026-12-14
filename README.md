@@ -446,6 +446,12 @@ dagster-authkit list-permissions
 
 ---
 
+## 🛡️ Security
+
+This is the component that decides who gets into Dagster, so please report suspected
+vulnerabilities privately rather than in a public issue: see [SECURITY.md](SECURITY.md)
+for the supported versions, the private reporting link, and what is in scope.
+
 ## 🤝 Contributing
 
 Found a bug? Want to add a feature?
