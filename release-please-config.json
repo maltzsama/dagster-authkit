@@ -13,6 +13,11 @@
         {
           "type": "generic",
           "path": "dagster_authkit/core/detection_layer.py"
+        },
+        {
+          "type": "toml",
+          "path": "uv.lock",
+          "jsonpath": "$.package[?(@.name=='dagster-authkit')].version"
         }
       ],
       "changelog-sections": [
