@@ -198,8 +198,12 @@ class SecurityHardening:
         try:
             import bcrypt
 
-            # CRITICAL: BCrypt has 72-byte limit
-            # First hash with SHA-256 to normalize
+            # bcrypt truncates silently past 72 bytes, so the password is hashed
+            # first: 64 hex chars keep long passphrases fully significant and
+            # stop a NUL from cutting the password short. The digest feeds bcrypt,
+            # it is never the stored hash, and swapping the algorithm would
+            # invalidate every hash in the database — which is why the CodeQL
+            # py/weak-sensitive-data-hashing alert on this line is dismissed.
             sha256_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
 
             # Now bcrypt the hash (always 64 hex chars)
@@ -243,7 +247,8 @@ class SecurityHardening:
                 # BCrypt hash (with SHA-256 pre-hash)
                 import bcrypt
 
-                # CRITICAL: Apply same pre-hash used in hashing
+                # Same pre-hash as hash_password, and the same dismissal applies:
+                # the SHA-256 digest is bcrypt's input, not the stored hash.
                 sha256_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
 
                 password_bytes = sha256_hash.encode("utf-8")
