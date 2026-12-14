@@ -465,8 +465,8 @@ You need [uv](https://docs.astral.sh/uv/) and `make`.
 make venv    # create .venv/
 uv pip install -e ".[dev,sqlite,postgresql,mysql,redis,ldap]"
 make test    # tests that need a live Redis or Active Directory are skipped
-make lint    # ruff and black; reports problems but always exits 0
-uv run ruff check .    # the lint check CI enforces
+make lint    # ruff check + ruff format --check; what CI enforces
+uv run ruff format .   # rewrite files in place
 make helm-check        # only for chart changes; needs helm
 ```
 

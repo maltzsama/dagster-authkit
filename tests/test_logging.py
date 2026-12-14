@@ -35,9 +35,12 @@ class TestSetupLogging:
         from importlib import reload
 
         from dagster_authkit.utils import config
+
         reload(config)
         from dagster_authkit.utils import logging as log_mod
+
         reload(log_mod)
         from dagster_authkit.utils.logging import setup_logging
+
         logger = setup_logging()
         assert logger.level == logging.DEBUG

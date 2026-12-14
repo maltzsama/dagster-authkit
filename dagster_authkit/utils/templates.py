@@ -290,6 +290,7 @@ def render_403_page(user, path: str, method: str, reason: str) -> str:
             """
     return html_str
 
+
 def render_user_menu_injection(user_data_json: str, debug: bool, safe_mode: bool) -> str:
     """
     Render the client-side JavaScript that injects the AuthKit user

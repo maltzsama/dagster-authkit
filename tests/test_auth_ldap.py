@@ -152,6 +152,7 @@ class TestInit:
 
     def test_tls_without_ca_cert(self, caplog):
         import logging
+
         caplog.set_level(logging.WARNING)
         backend = make_backend(DAGSTER_AUTH_LDAP_USE_TLS="true")
         assert backend.use_tls is True
@@ -159,7 +160,9 @@ class TestInit:
         assert any("MITM" in msg for msg in caplog.messages)
 
     def test_group_pattern_creates_mappings(self):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         assert backend.group_mappings == {
             Role.ADMIN: "cn=admins,ou=groups,dc=example,dc=com",
             Role.EDITOR: "cn=editors,ou=groups,dc=example,dc=com",
@@ -302,7 +305,9 @@ class TestAuthenticate:
         assert backend.authenticate("jdoe", "wrongpass") is None
 
     def test_success_returns_auth_user(self, fake_ldap3):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         conn = fake_ldap3["connection"]
 
         # _find_user_dn succeeds
@@ -315,12 +320,22 @@ class TestAuthenticate:
         # Need to mock the second search call for _get_user_attributes
         conn.search.side_effect = [
             (True, [], [{"dn": "cn=jdoe,dc=example,dc=com"}], []),  # _find_user_dn
-            (True, [], [{"dn": "cn=jdoe,dc=example,dc=com", "attributes": {
-                "displayName": ["John Doe"],
-                "mail": ["john@example.com"],
-                "cn": ["jdoe"],
-                "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
-            }}], []),  # _get_user_attributes
+            (
+                True,
+                [],
+                [
+                    {
+                        "dn": "cn=jdoe,dc=example,dc=com",
+                        "attributes": {
+                            "displayName": ["John Doe"],
+                            "mail": ["john@example.com"],
+                            "cn": ["jdoe"],
+                            "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
+                        },
+                    }
+                ],
+                [],
+            ),  # _get_user_attributes
         ]
 
         user = backend.authenticate("jdoe", "correctpass")
@@ -358,18 +373,30 @@ class TestGetUser:
         assert backend.get_user("jdoe") is None
 
     def test_success_returns_auth_user(self, fake_ldap3):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         conn = fake_ldap3["connection"]
         conn.search.side_effect = [
             # _find_user_dn
             (True, [], [{"dn": "cn=jdoe,dc=example,dc=com"}], []),
             # _get_user_attributes
-            (True, [], [{"dn": "cn=jdoe,dc=example,dc=com", "attributes": {
-                "displayName": ["John Doe"],
-                "mail": ["john@example.com"],
-                "cn": ["jdoe"],
-                "memberOf": ["cn=editors,ou=groups,dc=example,dc=com"],
-            }}], []),
+            (
+                True,
+                [],
+                [
+                    {
+                        "dn": "cn=jdoe,dc=example,dc=com",
+                        "attributes": {
+                            "displayName": ["John Doe"],
+                            "mail": ["john@example.com"],
+                            "cn": ["jdoe"],
+                            "memberOf": ["cn=editors,ou=groups,dc=example,dc=com"],
+                        },
+                    }
+                ],
+                [],
+            ),
         ]
         user = backend.get_user("jdoe")
         assert user is not None
@@ -445,10 +472,20 @@ class TestGetUserAttributes:
     def test_success(self, fake_ldap3):
         backend = make_backend()
         conn = fake_ldap3["connection"]
-        conn.search.return_value = (True, [], [{"dn": "cn=jdoe,dc=com", "attributes": {
-            "displayName": ["John"],
-            "mail": ["john@c.com"],
-        }}], [])
+        conn.search.return_value = (
+            True,
+            [],
+            [
+                {
+                    "dn": "cn=jdoe,dc=com",
+                    "attributes": {
+                        "displayName": ["John"],
+                        "mail": ["john@c.com"],
+                    },
+                }
+            ],
+            [],
+        )
         result = backend._get_user_attributes("cn=jdoe,dc=com")
         assert result["displayName"] == ["John"]
         assert result["mail"] == ["john@c.com"]
@@ -475,7 +512,12 @@ class TestGetUserAttributes:
     def test_uses_existing_connection_no_unbind(self, fake_ldap3):
         backend = make_backend()
         existing_conn = MagicMock()
-        existing_conn.search.return_value = (True, [], [{"dn": "x", "attributes": {"cn": ["x"]}}], [])
+        existing_conn.search.return_value = (
+            True,
+            [],
+            [{"dn": "x", "attributes": {"cn": ["x"]}}],
+            [],
+        )
         backend._get_user_attributes("cn=jdoe,dc=com", existing_conn=existing_conn)
         # Connection was passed in, so we should NOT have created a new one
         assert fake_ldap3["connection"].search.call_count == 0
@@ -485,7 +527,12 @@ class TestGetUserAttributes:
     def test_includes_role_attribute(self, fake_ldap3):
         backend = make_backend(DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE="title")
         conn = fake_ldap3["connection"]
-        conn.search.return_value = (True, [], [{"dn": "x", "attributes": {"title": ["Manager"]}}], [])
+        conn.search.return_value = (
+            True,
+            [],
+            [{"dn": "x", "attributes": {"title": ["Manager"]}}],
+            [],
+        )
         result = backend._get_user_attributes("cn=jdoe,dc=com")
         assert result.get("title") == ["Manager"]
 
@@ -497,13 +544,17 @@ class TestGetUserAttributes:
 
 class TestDetermineRole:
     def test_match_from_member_of(self):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         attrs = {"memberOf": ["cn=admins,ou=groups,dc=example,dc=com"]}
         role = backend._determine_role("cn=jdoe,dc=com", attrs)
         assert role == Role.ADMIN
 
     def test_priority_admin_over_editor(self):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         attrs = {
             "memberOf": [
                 "cn=editors,ou=groups,dc=example,dc=com",
@@ -514,13 +565,17 @@ class TestDetermineRole:
         assert role == Role.ADMIN
 
     def test_case_insensitive_match(self):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         attrs = {"memberOf": ["CN=ADMINS,OU=GROUPS,DC=EXAMPLE,DC=COM"]}
         role = backend._determine_role("cn=jdoe,dc=com", attrs)
         assert role == Role.ADMIN
 
     def test_no_match_fallback_viewer(self):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         attrs = {"memberOf": ["cn=unknown,ou=groups,dc=example,dc=com"]}
         role = backend._determine_role("cn=jdoe,dc=com", attrs)
         assert role == Role.VIEWER
@@ -532,7 +587,9 @@ class TestDetermineRole:
         assert role == Role.VIEWER
 
     def test_empty_member_of_triggers_manual_search(self, fake_ldap3):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         attrs = {"memberOf": []}
         conn = fake_ldap3["connection"]
         # manual search returns a matching group
@@ -782,7 +839,9 @@ class TestPrimaryGroupMembership:
             if call.kwargs.get("user") == "cn=service,dc=example,dc=com"
             and call.kwargs.get("password") == "service-secret"
         ]
-        assert service_bind_calls, "expected a service-bound connection for the primary group lookup"
+        assert service_bind_calls, (
+            "expected a service-bound connection for the primary group lookup"
+        )
 
     def test_service_connection_bind_failure_is_treated_as_a_failed_lookup(self, fake_ldap3):
         """When no service_conn is supplied (the authenticate() case), opening the
@@ -827,10 +886,15 @@ class TestManualGroupSearch:
     def test_groups_found(self, fake_ldap3):
         backend = make_backend()
         conn = fake_ldap3["connection"]
-        conn.search.return_value = (True, [], [
-            {"dn": "cn=admins,ou=groups,dc=example,dc=com"},
-            {"dn": "cn=editors,ou=groups,dc=example,dc=com"},
-        ], [])
+        conn.search.return_value = (
+            True,
+            [],
+            [
+                {"dn": "cn=admins,ou=groups,dc=example,dc=com"},
+                {"dn": "cn=editors,ou=groups,dc=example,dc=com"},
+            ],
+            [],
+        )
         groups = backend._get_user_groups_manually("cn=jdoe,dc=example,dc=com")
         assert "cn=admins,ou=groups,dc=example,dc=com" in groups
         assert "cn=editors,ou=groups,dc=example,dc=com" in groups
@@ -874,22 +938,35 @@ class TestManualGroupSearch:
 
 class TestListUsers:
     def test_success(self, fake_ldap3):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         conn = fake_ldap3["connection"]
-        conn.search.return_value = (True, [], [
-            {"dn": "cn=jdoe,dc=com", "attributes": {
-                "cn": ["jdoe"],
-                "displayName": ["John Doe"],
-                "mail": ["john@c.com"],
-                "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
-            }},
-            {"dn": "cn=jsmith,dc=com", "attributes": {
-                "cn": ["jsmith"],
-                "displayName": ["Jane Smith"],
-                "mail": ["jane@c.com"],
-                "memberOf": ["cn=editors,ou=groups,dc=example,dc=com"],
-            }},
-        ], [])
+        conn.search.return_value = (
+            True,
+            [],
+            [
+                {
+                    "dn": "cn=jdoe,dc=com",
+                    "attributes": {
+                        "cn": ["jdoe"],
+                        "displayName": ["John Doe"],
+                        "mail": ["john@c.com"],
+                        "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
+                    },
+                },
+                {
+                    "dn": "cn=jsmith,dc=com",
+                    "attributes": {
+                        "cn": ["jsmith"],
+                        "displayName": ["Jane Smith"],
+                        "mail": ["jane@c.com"],
+                        "memberOf": ["cn=editors,ou=groups,dc=example,dc=com"],
+                    },
+                },
+            ],
+            [],
+        )
         users = backend.list_users()
         assert len(users) == 2
         assert users[0].username == "jdoe"
@@ -919,19 +996,41 @@ class TestListUsers:
     def test_empty_member_of_uses_single_batched_search(self, fake_ldap3):
         """When memberOf is empty (OpenLDAP), list_users must build one membership
         index instead of firing a fresh service bind + domain search per entry."""
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         conn = fake_ldap3["connection"]
         conn.search.side_effect = [
-            (True, [], [
-                {"dn": "cn=jdoe,dc=example,dc=com", "attributes": {"cn": ["jdoe"], "memberOf": []}},
-                {"dn": "cn=jsmith,dc=example,dc=com", "attributes": {"cn": ["jsmith"], "memberOf": []}},
-            ], []),  # listing search
-            (True, [], [
-                {"dn": "cn=admins,ou=groups,dc=example,dc=com",
-                 "attributes": {"member": ["cn=jdoe,dc=example,dc=com"]}},
-                {"dn": "cn=editors,ou=groups,dc=example,dc=com",
-                 "attributes": {"member": ["cn=jsmith,dc=example,dc=com"]}},
-            ], []),  # one batched membership-index search
+            (
+                True,
+                [],
+                [
+                    {
+                        "dn": "cn=jdoe,dc=example,dc=com",
+                        "attributes": {"cn": ["jdoe"], "memberOf": []},
+                    },
+                    {
+                        "dn": "cn=jsmith,dc=example,dc=com",
+                        "attributes": {"cn": ["jsmith"], "memberOf": []},
+                    },
+                ],
+                [],
+            ),  # listing search
+            (
+                True,
+                [],
+                [
+                    {
+                        "dn": "cn=admins,ou=groups,dc=example,dc=com",
+                        "attributes": {"member": ["cn=jdoe,dc=example,dc=com"]},
+                    },
+                    {
+                        "dn": "cn=editors,ou=groups,dc=example,dc=com",
+                        "attributes": {"member": ["cn=jsmith,dc=example,dc=com"]},
+                    },
+                ],
+                [],
+            ),  # one batched membership-index search
         ]
         users = backend.list_users()
         # Exactly two directory round trips total, regardless of entry count.
@@ -940,13 +1039,24 @@ class TestListUsers:
 
     def test_populated_member_of_skips_index_build(self, fake_ldap3):
         """When every entry already has memberOf, no extra membership search is needed."""
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         conn = fake_ldap3["connection"]
-        conn.search.return_value = (True, [], [
-            {"dn": "cn=jdoe,dc=example,dc=com", "attributes": {
-                "cn": ["jdoe"], "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
-            }},
-        ], [])
+        conn.search.return_value = (
+            True,
+            [],
+            [
+                {
+                    "dn": "cn=jdoe,dc=example,dc=com",
+                    "attributes": {
+                        "cn": ["jdoe"],
+                        "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
+                    },
+                },
+            ],
+            [],
+        )
         backend.list_users()
         assert conn.search.call_count == 1
 
@@ -956,15 +1066,22 @@ class TestListUsers:
         cross-partition referral entries alongside searchResEntry results. Referrals
         have no "dn" key; list_users must skip them instead of raising a KeyError
         when it (and the membership-index builder) index entries by "dn"."""
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_PATTERN="cn={role},ou=groups,dc=example,dc=com"
+        )
         conn = fake_ldap3["connection"]
         conn.search.return_value = (
             True,
             [],
             [
-                {"dn": "cn=jdoe,dc=example,dc=com", "type": "searchResEntry", "attributes": {
-                    "cn": ["jdoe"], "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
-                }},
+                {
+                    "dn": "cn=jdoe,dc=example,dc=com",
+                    "type": "searchResEntry",
+                    "attributes": {
+                        "cn": ["jdoe"],
+                        "memberOf": ["cn=admins,ou=groups,dc=example,dc=com"],
+                    },
+                },
                 {"type": "searchResRef", "uri": ["ldap://other-partition/"]},
             ],
             [],
@@ -1017,7 +1134,9 @@ class TestExplicitGroups:
         assert backend.explicit_groups[Role.VIEWER] == [AD_VIEWERS]
 
     def test_multiple_dns_separated_by_semicolon(self):
-        backend = make_backend(DAGSTER_AUTH_LDAP_GROUP_ADMIN=f"{AD_ADMINS}; CN=Other,DC=example,DC=com")
+        backend = make_backend(
+            DAGSTER_AUTH_LDAP_GROUP_ADMIN=f"{AD_ADMINS}; CN=Other,DC=example,DC=com"
+        )
         assert backend.explicit_groups[Role.ADMIN] == [AD_ADMINS, "CN=Other,DC=example,DC=com"]
 
     def test_escaped_semicolon_preserved_within_a_dn(self):
@@ -1123,7 +1242,9 @@ class TestRequireGroup:
 
     def test_no_match_returns_none(self):
         backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
-        assert backend._determine_role(USER_DN, {"memberOf": ["CN=Other,DC=example,DC=com"]}) is None
+        assert (
+            backend._determine_role(USER_DN, {"memberOf": ["CN=Other,DC=example,DC=com"]}) is None
+        )
 
     def test_match_still_works(self):
         backend = make_backend(AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true")
@@ -1135,7 +1256,9 @@ class TestRequireGroup:
 
     def test_role_attribute_counts_as_a_match(self):
         backend = make_backend(
-            AD_CONFIG, DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true", DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE="title"
+            AD_CONFIG,
+            DAGSTER_AUTH_LDAP_REQUIRE_GROUP="true",
+            DAGSTER_AUTH_LDAP_ROLE_ATTRIBUTE="title",
         )
         assert backend._determine_role(USER_DN, {"title": ["EDITOR"]}) == Role.EDITOR
 
@@ -1201,7 +1324,12 @@ class TestNestedGroups:
         conn.search.return_value = (True, {}, [], [])  # member of nothing
         assert backend._determine_role(USER_DN, {}) == Role.VIEWER
         searched = [c.kwargs for c in conn.search.call_args_list]
-        assert [s["search_base"] for s in searched] == [AD_ADMINS, AD_EDITORS, AD_LAUNCHERS, AD_VIEWERS]
+        assert [s["search_base"] for s in searched] == [
+            AD_ADMINS,
+            AD_EDITORS,
+            AD_LAUNCHERS,
+            AD_VIEWERS,
+        ]
         assert all("1.2.840.113556.1.4.1941" in s["search_filter"] for s in searched)
         assert all(USER_DN in s["search_filter"] for s in searched)
         assert all(s["search_scope"] == "BASE" for s in searched)

@@ -65,7 +65,9 @@ class LDAPAuthBackend(AuthBackend):
         # recent OpenSSL versions; disabling TLS 1.3 here avoids that specific failure. The
         # remaining allowed protocol policy still comes from the underlying SSL context /
         # runtime, not from this flag.
-        self.no_tls_v1_3 = str(config.get("DAGSTER_AUTH_LDAP_NO_TLS_V1_3", "false")).lower() == "true"
+        self.no_tls_v1_3 = (
+            str(config.get("DAGSTER_AUTH_LDAP_NO_TLS_V1_3", "false")).lower() == "true"
+        )
         # Extra certificate identities accepted for the server certificate (comma separated).
         # Needed when connecting through a TCP proxy / k8s service whose name isn't in the DC
         # certificate. These must be exact hostnames: ldap3 treats "*" in valid_names as a
@@ -500,7 +502,11 @@ class LDAPAuthBackend(AuthBackend):
                         byte_vals = [code]
                         j = i + 3
                         while len(byte_vals) < need and j + 2 < n:
-                            if s[j] != "\\" or s[j + 1] not in hexdigits or s[j + 2] not in hexdigits:
+                            if (
+                                s[j] != "\\"
+                                or s[j + 1] not in hexdigits
+                                or s[j + 2] not in hexdigits
+                            ):
                                 break
                             byte_vals.append(int(s[j + 1 : j + 3], 16))
                             j += 3
@@ -513,7 +519,11 @@ class LDAPAuthBackend(AuthBackend):
                             utf8_literal = None
                         if utf8_literal is not None:
                             for utf8_ch in utf8_literal:
-                                if utf8_ch == " " and component_has_content and not _only_padding_ahead(j):
+                                if (
+                                    utf8_ch == " "
+                                    and component_has_content
+                                    and not _only_padding_ahead(j)
+                                ):
                                     out.append(utf8_ch)
                                     component_has_content = True
                                 elif utf8_ch in specials:
@@ -536,7 +546,11 @@ class LDAPAuthBackend(AuthBackend):
                     escape_len = 2
                 if literal is None:
                     out.append(s[i : i + escape_len])
-                elif literal == " " and component_has_content and not _only_padding_ahead(i + escape_len):
+                elif (
+                    literal == " "
+                    and component_has_content
+                    and not _only_padding_ahead(i + escape_len)
+                ):
                     out.append(literal)  # genuinely interior: matches a literal space
                     component_has_content = True
                 elif literal in specials:
@@ -927,9 +941,7 @@ class LDAPAuthBackend(AuthBackend):
         )
 
         def _found_member() -> bool:
-            return any(
-                e.get("dn") for e in (response or []) if LDAPAuthBackend._is_search_entry(e)
-            )
+            return any(e.get("dn") for e in (response or []) if LDAPAuthBackend._is_search_entry(e))
 
         if isinstance(result, dict):
             description = result.get("description")

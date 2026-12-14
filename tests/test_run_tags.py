@@ -252,12 +252,14 @@ class TestLaunchRun:
         assert f'{{key: "{KEY}", value: "jdoe"}}' in item["query"]
 
     def test_inline_without_metadata(self):
-        _, item = run('mutation { launchRun(executionParams: {selector: {jobName: "j"}}) { __typename } }')
+        _, item = run(
+            'mutation { launchRun(executionParams: {selector: {jobName: "j"}}) { __typename } }'
+        )
         assert "executionMetadata: {tags: [{key:" in item["query"]
 
     def test_inline_spoof_is_removed(self):
         _, item = run(
-            'mutation { launchRun(executionParams: {executionMetadata: '
+            "mutation { launchRun(executionParams: {executionMetadata: "
             f'{{tags: [{{key: "{KEY}", value: "ceo"}}]}}}}) {{ __typename }} }}'
         )
         assert '"ceo"' not in item["query"]
@@ -348,7 +350,7 @@ class TestLaunchRun:
 
     def test_variable_default_is_preserved(self):
         _, item = run(
-            "mutation($t: [ExecutionTag!] = [{key: \"d\", value: \"1\"}]) "
+            'mutation($t: [ExecutionTag!] = [{key: "d", value: "1"}]) '
             "{ launchRun(executionParams: {executionMetadata: {tags: $t}}) { __typename } }"
         )
         assert item["variables"]["t"] == [
@@ -438,7 +440,10 @@ class TestOtherMutations:
         )
         for entry in item["variables"]["l"]:
             assert entry["executionMetadata"]["tags"][-1] == {"key": KEY, "value": "jdoe"}
-        assert item["variables"]["l"][1]["executionMetadata"]["tags"][0] == {"key": "a", "value": "b"}
+        assert item["variables"]["l"][1]["executionMetadata"]["tags"][0] == {
+            "key": "a",
+            "value": "b",
+        }
 
     def test_launch_multiple_runs_inline(self):
         _, item = run(
@@ -489,7 +494,7 @@ class TestOtherMutations:
         "query",
         [
             'mutation { terminateRun(runId: "x") { __typename } }',
-            'mutation { startSchedule(scheduleSelector: {}) { __typename } }',
+            "mutation { startSchedule(scheduleSelector: {}) { __typename } }",
             "query { runsOrError { __typename } }",
         ],
     )
@@ -504,7 +509,9 @@ class TestOtherMutations:
             "variables": {"p": {}},
         }
         inject_user_run_tag(item, "jdoe", "my/user")
-        assert item["variables"]["p"]["executionMetadata"]["tags"] == [{"key": "my/user", "value": "jdoe"}]
+        assert item["variables"]["p"]["executionMetadata"]["tags"] == [
+            {"key": "my/user", "value": "jdoe"}
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -637,7 +644,10 @@ async def _post(body_obj, role=Role.LAUNCHER, **cfg):
         "type": "http",
         "method": "POST",
         "path": "/graphql",
-        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(raw)).encode())],
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(raw)).encode()),
+        ],
         "query_string": b"",
         "server": ("localhost", 3000),
         "client": ("127.0.0.1", 1234),

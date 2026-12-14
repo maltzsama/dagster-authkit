@@ -61,6 +61,7 @@ class TestCookieBackend:
     def test_validate_logs_warning_on_failure(self, backend):
         """validate should log a warning with exc_info=True on failure."""
         import dagster_authkit.auth.session as sess_mod
+
         with patch.object(sess_mod.logger, "warning") as mock_warn:
             result = backend.validate("garbage-token")
             assert result is None
@@ -140,9 +141,7 @@ class TestCookieBackendVersioning:
 
     def test_resolve_version_getter_sql_backend(self, monkeypatch):
         """When AUTH_BACKEND is sql, version getter should be resolved."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "sql"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
         backend = CookieBackend(secret_key="test-key", max_age=3600)
         backend._resolve_version_getter()
         assert backend._version_getter is not None
@@ -166,18 +165,14 @@ class TestCookieBackendVersioning:
 
     def test_resolve_version_getter_non_sql_backend(self, monkeypatch):
         """When AUTH_BACKEND is not sql/sqlite, no version getter."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "dummy"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "dummy")
         backend = CookieBackend(secret_key="test-key", max_age=3600)
         backend._resolve_version_getter()
         assert backend._version_getter is None
 
     def test_resolve_idempotent(self, monkeypatch):
         """Calling _resolve_version_getter twice should be idempotent."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "dummy"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "dummy")
         backend = CookieBackend(secret_key="test-key", max_age=3600)
         backend._resolve_version_getter()
         backend._resolve_version_getter()  # should not raise
@@ -200,9 +195,7 @@ class TestCookieBackendVersioning:
             call_count += 1
             return result
 
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "sql"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
         backend = CookieBackend(secret_key="test-key", max_age=3600)
         backend._version_getter = fake_getter
         backend._version_getter_resolved = True
@@ -214,9 +207,7 @@ class TestCookieBackendVersioning:
 
     def test_revoke_all_db_backed_raises(self, monkeypatch):
         """In DB-backed mode, revoke_all should raise NotImplementedError."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "sql"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
         backend = CookieBackend(secret_key="test-key", max_age=3600)
         backend._version_getter = lambda u: 1
         backend._version_getter_resolved = True
@@ -249,7 +240,6 @@ class TestCookieBackendVersioning:
         token = backend.serializer.dumps({"_v": 1})
         result = backend.validate(token)
         assert result is None
-
 
     def test_create_keeps_version_read_at_login(self):
         """A login that verified the old password carries the old version:
@@ -305,6 +295,7 @@ class TestCookieBackendRevokeCap:
 
     def test_revoke_logs_warning_at_capacity(self, backend):
         import dagster_authkit.auth.session as sess_mod
+
         backend._MAX_REVOKED = 1
         backend.revoke(self.token(backend, "user-1"))
         with patch.object(sess_mod.logger, "warning") as mock_warn:
@@ -317,7 +308,7 @@ class TestCookieBackendRevokeCap:
     def test_revoke_rejects_when_capacity_but_prunes_expired(self, backend):
         backend._MAX_REVOKED = 2
         backend._revoked = {
-            "stale": 0.0,           # already expired
+            "stale": 0.0,  # already expired
             "fresh": 9999999999.0,  # still valid
         }
         result = backend.revoke(self.token(backend, "user-new"))
@@ -344,6 +335,7 @@ class TestRedisBackend:
     @pytest.fixture
     def backend(self, mock_redis):
         from dagster_authkit.auth.session import RedisBackend
+
         return RedisBackend(redis_url="redis://localhost:6379/0", max_age=3600)
 
     @pytest.fixture
@@ -361,6 +353,7 @@ class TestRedisBackend:
 
     def test_validate_valid(self, backend, user_data, mock_redis):
         import json
+
         mock_redis.get.return_value = json.dumps(user_data)
         result = backend.validate("some-token")
         assert result == user_data
@@ -372,6 +365,7 @@ class TestRedisBackend:
 
     def test_revoke_existing(self, backend, user_data, mock_redis):
         import json
+
         mock_redis.get.return_value = json.dumps(user_data)
         mock_redis.delete.return_value = 1
         result = backend.revoke("some-token")
@@ -629,11 +623,15 @@ class TestRedisBackendSessionVersion:
 
         backend._version_getter = getter
         results = {}
-        a = threading.Thread(name="A", target=lambda: results.update(a=backend._db_version("alice")))
+        a = threading.Thread(
+            name="A", target=lambda: results.update(a=backend._db_version("alice"))
+        )
         a.start()
         assert a_started.wait(5)
         clock["now"] += 1
-        b = threading.Thread(name="B", target=lambda: results.update(b=backend._db_version("alice")))
+        b = threading.Thread(
+            name="B", target=lambda: results.update(b=backend._db_version("alice"))
+        )
         b.start()
         a.join(5)
         assert backend._version_cache["alice"][0] == 2

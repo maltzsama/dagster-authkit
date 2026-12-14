@@ -109,9 +109,7 @@ class PeeweeAuthBackend(AuthBackend):
             return None
 
         try:
-            user_obj = UserTable.get(
-                (UserTable.username == username) & (UserTable.is_active)
-            )
+            user_obj = UserTable.get((UserTable.username == username) & (UserTable.is_active))
 
             if SecurityHardening.verify_password(password, user_obj.password_hash):
                 # Write only last_login. user_obj.save() would write back the

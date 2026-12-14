@@ -158,14 +158,14 @@ def get_compatibility_report() -> str:
 ╚════════════════════════════════════════════════════════════╝
 
 AuthKit Version:     {__version__}
-Compatible Dagster:  {', '.join(COMPATIBLE_DAGSTER_VERSIONS)}
+Compatible Dagster:  {", ".join(COMPATIBLE_DAGSTER_VERSIONS)}
 
 Detected Versions:
   - Dagster:         {dagster_version}
   - Webserver:       {webserver_version}
   - Python:          {sys.version.split()[0]}
 
-Compatibility Check: {'✅ COMPATIBLE' if is_compatible else '❌ INCOMPATIBLE'}
+Compatibility Check: {"✅ COMPATIBLE" if is_compatible else "❌ INCOMPATIBLE"}
 """
 
     if not is_compatible:

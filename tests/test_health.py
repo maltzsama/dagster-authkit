@@ -217,9 +217,7 @@ class TestGetHealthStatus:
 
     def test_database_check_sql_backend(self, monkeypatch):
         """With SQL backend, health should include database check."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "sql"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
 
         backend = MagicMock()
         backend.get_name.return_value = "sql (Peewee)"
@@ -275,9 +273,7 @@ class TestHealthEndpoint:
     @pytest.mark.asyncio
     async def test_readiness_db_failure(self, mock_request, monkeypatch):
         """type=ready with failed DB should return 503."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.AUTH_BACKEND", "sql"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.AUTH_BACKEND", "sql")
         mock_request.query_params.get.return_value = "ready"
         backend = MagicMock()
         backend.db = MagicMock()
@@ -342,9 +338,7 @@ class TestMetricsEndpoint:
     @pytest.mark.asyncio
     async def test_no_token_returns_403(self, monkeypatch):
         """When METRICS_TOKEN is set but no token provided, return 403."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.METRICS_TOKEN", "secret"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.METRICS_TOKEN", "secret")
         req = MagicMock()
         req.query_params.get.return_value = None
         req.headers.get.return_value = ""
@@ -356,9 +350,7 @@ class TestMetricsEndpoint:
     @pytest.mark.asyncio
     async def test_wrong_token_query_param_returns_403(self, monkeypatch):
         """Wrong token in query param should return 403."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.METRICS_TOKEN", "correct-token"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.METRICS_TOKEN", "correct-token")
         req = MagicMock()
         req.query_params.get.return_value = "wrong-token"
         response = await metrics_endpoint(req)
@@ -367,9 +359,7 @@ class TestMetricsEndpoint:
     @pytest.mark.asyncio
     async def test_wrong_token_header_returns_403(self, monkeypatch):
         """Wrong token in header should return 403."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.METRICS_TOKEN", "correct-token"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.METRICS_TOKEN", "correct-token")
         req = MagicMock()
         req.query_params.get.return_value = None
         req.headers.get.return_value = "wrong-token"
@@ -379,9 +369,7 @@ class TestMetricsEndpoint:
     @pytest.mark.asyncio
     async def test_correct_token_query_param_returns_200(self, monkeypatch):
         """Correct token in query param should return 200."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.METRICS_TOKEN", "my-token"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.METRICS_TOKEN", "my-token")
         req = MagicMock()
         req.query_params.get.return_value = "my-token"
         response = await metrics_endpoint(req)
@@ -390,9 +378,7 @@ class TestMetricsEndpoint:
     @pytest.mark.asyncio
     async def test_correct_token_header_returns_200(self, monkeypatch):
         """Correct token in X-Metrics-Token header should return 200."""
-        monkeypatch.setattr(
-            "dagster_authkit.utils.config.config.METRICS_TOKEN", "my-token"
-        )
+        monkeypatch.setattr("dagster_authkit.utils.config.config.METRICS_TOKEN", "my-token")
         req = MagicMock()
         req.query_params.get.return_value = None
         req.headers.get.return_value = "my-token"

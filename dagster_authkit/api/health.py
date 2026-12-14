@@ -135,9 +135,7 @@ def track_rbac_decision(allowed: bool, role: str):
     unbounded label cardinality (memory DoS via arbitrary mutation names).
     """
     status = "allowed" if allowed else "denied"
-    _metrics.increment_counter(
-        "auth_rbac_decisions_total", {"status": status, "role": role}
-    )
+    _metrics.increment_counter("auth_rbac_decisions_total", {"status": status, "role": role})
 
 
 def _check_db_connection(backend) -> bool:
@@ -264,6 +262,7 @@ async def metrics_endpoint(request):
 
     if config.METRICS_TOKEN:
         from dagster_authkit.auth.security import SecurityHardening
+
         token = request.query_params.get("token") or request.headers.get("x-metrics-token", "")
         if not SecurityHardening.constant_time_compare(token, config.METRICS_TOKEN):
             return JSONResponse({"error": "Forbidden"}, status_code=403)

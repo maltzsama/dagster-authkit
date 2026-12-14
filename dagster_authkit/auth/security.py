@@ -215,7 +215,10 @@ class SecurityHardening:
                 salt = secrets.token_bytes(32)
 
             hash_obj = hashlib.pbkdf2_hmac(
-                "sha256", password.encode("utf-8"), salt, 100000  # 100k iterations
+                "sha256",
+                password.encode("utf-8"),
+                salt,
+                100000,  # 100k iterations
             )
             # Returns: salt + hash in hex
             return f"pbkdf2:sha256:{salt.hex()}:{hash_obj.hex()}"

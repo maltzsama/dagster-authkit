@@ -39,6 +39,7 @@ class Role(IntEnum):
 # Role Permissions (RBAC)
 # ========================================
 
+
 class RolePermissions:
     """
     Defines GraphQL mutation permissions for each role.
@@ -161,8 +162,9 @@ class RolePermissions:
         return default_role  # No restriction if no default_role configured
 
     @classmethod
-    def can_execute(cls, user_role: Role, mutation_name: str,
-                    default_role: Optional[Role] = None) -> bool:
+    def can_execute(
+        cls, user_role: Role, mutation_name: str, default_role: Optional[Role] = None
+    ) -> bool:
         """
         Check if a role can execute a mutation (respects role hierarchy).
 

@@ -58,10 +58,10 @@ class TestRenderLoginPage:
 
     def test_escapes_next_url(self):
         """next_url should be HTML-escaped."""
-        result = render_login_page(next_url='/?foo=<script>alert(1)</script>')
-        safe = html.escape('/?foo=<script>alert(1)</script>', quote=True)
+        result = render_login_page(next_url="/?foo=<script>alert(1)</script>")
+        safe = html.escape("/?foo=<script>alert(1)</script>", quote=True)
         assert safe in result
-        assert '<script>alert(1)</script>' not in result
+        assert "<script>alert(1)</script>" not in result
 
     def test_no_error_div_when_no_error(self):
         """No error div should be present when error is empty."""
@@ -89,8 +89,8 @@ class TestRenderLoginPage:
 
     def test_escapes_csrf_token(self):
         """CSRF token should be HTML-escaped."""
-        result = render_login_page(csrf_token='<script>bad</script>')
-        safe = html.escape('<script>bad</script>', quote=True)
+        result = render_login_page(csrf_token="<script>bad</script>")
+        safe = html.escape("<script>bad</script>", quote=True)
         assert safe in result
 
 
@@ -137,24 +137,24 @@ class TestRender403Page:
 
     def test_escapes_username(self):
         """Username should be HTML-escaped."""
-        user = make_user(username='<script>alert(1)</script>')
+        user = make_user(username="<script>alert(1)</script>")
         result = render_403_page(user, "/path", "GET", "reason")
-        safe = html.escape('<script>alert(1)</script>', quote=True)
+        safe = html.escape("<script>alert(1)</script>", quote=True)
         assert safe in result
-        assert '<script>alert(1)</script>' not in result
+        assert "<script>alert(1)</script>" not in result
 
     def test_escapes_path(self):
         """Path should be HTML-escaped."""
         user = make_user()
-        result = render_403_page(user, '/path?q=<img onerror=alert(1)>', "GET", "reason")
-        safe = html.escape('/path?q=<img onerror=alert(1)>', quote=True)
+        result = render_403_page(user, "/path?q=<img onerror=alert(1)>", "GET", "reason")
+        safe = html.escape("/path?q=<img onerror=alert(1)>", quote=True)
         assert safe in result
 
     def test_escapes_reason(self):
         """Reason should be HTML-escaped."""
         user = make_user()
-        result = render_403_page(user, "/path", "GET", '<b>bad</b>')
-        safe = html.escape('<b>bad</b>', quote=True)
+        result = render_403_page(user, "/path", "GET", "<b>bad</b>")
+        safe = html.escape("<b>bad</b>", quote=True)
         assert safe in result
 
 
@@ -174,36 +174,36 @@ class TestRenderUserMenuInjection:
 
     def test_contains_logout_link(self):
         """Should include a logout link."""
-        result = render_user_menu_injection('{}', debug=False, safe_mode=True)
+        result = render_user_menu_injection("{}", debug=False, safe_mode=True)
         assert "/auth/logout" in result
 
     def test_debug_disabled_by_default(self):
         """When debug is False, DEBUG should be false."""
-        result = render_user_menu_injection('{}', debug=False, safe_mode=True)
+        result = render_user_menu_injection("{}", debug=False, safe_mode=True)
         assert "const DEBUG = false" in result
 
     def test_debug_enabled(self):
         """When debug is True, DEBUG should be true."""
-        result = render_user_menu_injection('{}', debug=True, safe_mode=True)
+        result = render_user_menu_injection("{}", debug=True, safe_mode=True)
         assert "const DEBUG = true" in result
 
     def test_safe_mode_enabled(self):
         """When safe_mode is True, SAFE_MODE should be true."""
-        result = render_user_menu_injection('{}', debug=False, safe_mode=True)
+        result = render_user_menu_injection("{}", debug=False, safe_mode=True)
         assert "const SAFE_MODE = true" in result
 
     def test_safe_mode_disabled(self):
         """When safe_mode is False, SAFE_MODE should be false."""
-        result = render_user_menu_injection('{}', debug=False, safe_mode=False)
+        result = render_user_menu_injection("{}", debug=False, safe_mode=False)
         assert "const SAFE_MODE = false" in result
 
     def test_contains_script_tag(self):
         """Should contain a script block."""
-        result = render_user_menu_injection('{}', debug=False, safe_mode=True)
+        result = render_user_menu_injection("{}", debug=False, safe_mode=True)
         assert "<script>" in result
         assert "</script>" in result
 
     def test_contains_style_tag(self):
         """Should contain a style block."""
-        result = render_user_menu_injection('{}', debug=False, safe_mode=True)
+        result = render_user_menu_injection("{}", debug=False, safe_mode=True)
         assert "<style>" in result
