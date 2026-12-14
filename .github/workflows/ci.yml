@@ -19,6 +19,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Lint runs on its own so it is a single required check: inside the test matrix
+  # a lint error failed ten jobs at once, each after installing Dagster.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      # Bounded to the minor series: a ruff minor can change formatter output,
+      # which would fail every open pull request at once.
+      - name: Install ruff
+        run: uv pip install --system 'ruff>=0.14.14,<0.15'
+
+      - name: Run linter (ruff)
+        run: ruff check .
+
+      - name: Check formatting (ruff format)
+        run: ruff format --check .
+
   test:
     name: Test Python ${{ matrix.python-version }} / Dagster ${{ matrix.dagster-version }}
     runs-on: ubuntu-latest
@@ -85,9 +114,6 @@ jobs:
           uv pip install --system \
             "dagster==${{ matrix.dagster-version }}" \
             "dagster-webserver==${{ matrix.dagster-version }}"
-
-      - name: Run linter (ruff)
-        run: ruff check .
 
       - name: Run tests with coverage
         run: |
