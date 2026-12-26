@@ -1107,6 +1107,172 @@ class TestRESTRBAC:
 
 
 # ---------------------------------------------------------------------------
+# GraphQL query in the URL
+# ---------------------------------------------------------------------------
+
+
+class TestGraphQLQueryInURL:
+    """Dagster also executes a query from the URL, so mutations there must not pass."""
+
+    LAUNCH = "mutation { launchRun(executionParams: {}) { __typename } }"
+
+    @staticmethod
+    async def _run(
+        method,
+        params,
+        role=10,
+        headers=(),
+        body=b"",
+        path="/graphql",
+        path_prefix="",
+        messages=None,
+    ):
+        from urllib.parse import urlencode
+
+        from dagster_authkit.auth.session import sessions
+
+        reached = []
+        sent = [] if messages is None else messages
+
+        async def app(scope, receive, send):
+            reached.append(scope)
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": path,
+            "headers": [(b"cookie", b"dagster_session=valid-token"), *headers],
+            "query_string": urlencode(params).encode(),
+            "server": ("localhost", 3000),
+            "client": ("127.0.0.1", 12345),
+        }
+        with patch.object(sessions, "validate", return_value={"username": "u", "role": role}):
+            middleware = DagsterAuthMiddleware(app, path_prefix=path_prefix)
+            await middleware._handle_http(scope, receive, send)
+        return bool(reached), sent[0]["status"] if sent else None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("role", [10, 20, 30, 40])
+    async def test_mutation_over_get_rejected(self, role):
+        assert await self._run("GET", {"query": self.LAUNCH}, role) == (False, 405)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [b'{"query": "{ __typename }"}', b"[]", b"0"])
+    async def test_mutation_in_url_of_post_rejected(self, body):
+        headers = [(b"content-type", b"text/plain")]
+        result = await self._run("POST", {"query": self.LAUNCH}, headers=headers, body=body)
+        assert result == (False, 400)
+
+    @pytest.mark.asyncio
+    async def test_mutation_selected_by_operation_name_rejected(self):
+        query = "query A { __typename } mutation B { deleteRun(runId: 1) { __typename } }"
+        params = {"query": query, "operationName": "B"}
+        assert await self._run("GET", params) == (False, 405)
+        params["operationName"] = "A"
+        assert await self._run("GET", params) == (True, None)
+
+    @pytest.mark.asyncio
+    async def test_unparseable_query_rejected(self):
+        assert await self._run("GET", {"query": "mutation {"}) == (False, 400)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("params", [{}, {"query": "{ version }"}])
+    async def test_reading_over_get_still_works(self, params):
+        assert await self._run("GET", params) == (True, None)
+
+    @pytest.mark.asyncio
+    async def test_launcher_json_post_still_works(self):
+        headers = [(b"content-type", b"application/json")]
+        body = json.dumps({"query": self.LAUNCH}).encode()
+        assert await self._run("POST", {}, 20, headers, body) == (True, None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["HEAD", "PUT", "PATCH", "DELETE"])
+    async def test_mutation_in_url_of_other_methods_rejected(self, method):
+        messages = []
+        result = await self._run(method, {"query": self.LAUNCH}, 40, messages=messages)
+        assert result == (False, 405)
+        assert (b"allow", b"POST") in messages[0]["headers"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content_type", [b"application/json", b"application/graphql"])
+    async def test_mutation_in_url_rejected_whatever_the_content_type(self, content_type):
+        headers = [(b"content-type", content_type)]
+        body = b'{"query": "{ __typename }"}'
+        result = await self._run("POST", {"query": self.LAUNCH}, 40, headers, body)
+        assert result == (False, 400)
+
+    @pytest.mark.asyncio
+    async def test_rejection_is_audited(self):
+        with patch("dagster_authkit.core.middleware.log_access_control") as audit:
+            await self._run("GET", {"query": self.LAUNCH})
+        audit.assert_called_once_with("u", "GET", "/graphql", False, ["VIEWER"], "MUTATION_IN_URL")
+
+    @pytest.mark.asyncio
+    async def test_path_prefix_mutation_over_get_rejected(self):
+        result = await self._run(
+            "GET", {"query": self.LAUNCH}, path="/dag/graphql", path_prefix="/dag"
+        )
+        assert result == (False, 405)
+
+    @pytest.mark.asyncio
+    async def test_path_prefix_json_post_is_checked_per_mutation(self):
+        query = (
+            'mutation { shutdownRepositoryLocation(repositoryLocationName: "x") { __typename } }'
+        )
+        messages = []
+        result = await self._run(
+            "POST",
+            {},
+            30,
+            body=json.dumps({"query": query}).encode(),
+            path="/dag/graphql",
+            path_prefix="/dag",
+            messages=messages,
+        )
+        assert result == (False, 200)
+        assert b"Access Denied: ADMIN" in messages[1]["body"]
+
+    @pytest.mark.asyncio
+    async def test_asset_key_ending_in_graphql_keeps_rest_rbac(self):
+        result = await self._run(
+            "POST",
+            {},
+            body=b'{"query": "{ __typename }"}',
+            path="/report_asset_materialization/a/graphql",
+        )
+        assert result == (False, 403)
+
+    @pytest.mark.asyncio
+    async def test_host_header_does_not_change_the_checked_path(self):
+        headers = [(b"host", b"localhost/auth/login?x=")]
+        assert await self._run("GET", {"query": self.LAUNCH}, headers=headers) == (False, 405)
+
+    def test_patch_passes_path_prefix_to_middleware(self, monkeypatch):
+        import dagster_webserver.webserver as webserver_module
+
+        from dagster_authkit.core import patch as patch_module
+
+        cls = webserver_module.DagsterWebserver
+        for name in ("build_routes", "index_html_endpoint"):
+            monkeypatch.setattr(cls, name, getattr(cls, name))
+        monkeypatch.setattr(cls, "build_middleware", lambda self: [])
+        monkeypatch.setattr(cls, "_authkit_patched", False, raising=False)
+        monkeypatch.setattr(patch_module, "original_index_html", patch_module.original_index_html)
+
+        patch_module.apply_patches()
+        server = MagicMock(_app_path_prefix="/dag")
+
+        assert cls.build_middleware(server)[0].kwargs == {"path_prefix": "/dag"}
+
+
+# ---------------------------------------------------------------------------
 # Proxy Mode
 # ---------------------------------------------------------------------------
 

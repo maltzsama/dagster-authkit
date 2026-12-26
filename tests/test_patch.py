@@ -416,6 +416,7 @@ class TestMiddlewareStateAlignment:
             middleware2.is_proxy_mode = True
             middleware2._unknown_mutation_role = Role.EDITOR
             middleware2._rest_write_role = Role.EDITOR
+            middleware2._graphql_path = "/graphql"
 
             proxy_backend_mock = MagicMock()
             proxy_backend_mock.get_user_from_headers.return_value = user
@@ -503,6 +504,7 @@ class TestGraphQLBatchFailClosed:
             middleware.is_proxy_mode = True
             middleware._unknown_mutation_role = Role.EDITOR
             middleware._rest_write_role = Role.EDITOR
+            middleware._graphql_path = "/graphql"
 
             proxy_backend_mock = MagicMock()
             proxy_backend_mock.get_user_from_headers.return_value = user
@@ -584,6 +586,7 @@ class TestGraphQLBatchFailClosed:
             middleware.is_proxy_mode = True
             middleware._unknown_mutation_role = Role.EDITOR
             middleware._rest_write_role = Role.EDITOR
+            middleware._graphql_path = "/graphql"
 
             proxy_backend_mock = MagicMock()
             proxy_backend_mock.get_user_from_headers.return_value = user

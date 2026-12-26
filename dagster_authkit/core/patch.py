@@ -52,7 +52,9 @@ def apply_patches() -> None:
 
         def patched_build_middleware(self):
             middlewares = original_build_middleware(self)
-            middlewares.insert(0, Middleware(DagsterAuthMiddleware))
+            middlewares.insert(
+                0, Middleware(DagsterAuthMiddleware, path_prefix=self._app_path_prefix)
+            )
             return middlewares
 
         webserver_module.DagsterWebserver.build_middleware = patched_build_middleware
