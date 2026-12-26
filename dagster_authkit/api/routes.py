@@ -46,12 +46,29 @@ def _generate_csrf_token() -> str:
     return _csrf_serializer.dumps({"token": raw})
 
 
-def _validate_csrf_token(token: str, cookie: str = "") -> bool:
+def _is_signed_csrf_token(token: str) -> bool:
+    """Check that a token is a validly signed, unexpired blob.
+
+    This alone does not protect a form submission; use _validate_csrf_token.
+    """
+    if not token:
+        return False
+    try:
+        _csrf_serializer.loads(token, max_age=_CSRF_MAX_AGE)
+        return True
+    except Exception:
+        return False
+
+
+def _validate_csrf_token(token: str, cookie: str) -> bool:
     """Validate a signed CSRF token via double-submit cookie pattern.
 
     Checks that:
-    1. The form token matches the cookie value (double-submit binding).
+    1. The cookie is present and matches the form token (double-submit binding).
     2. The token is a valid signed blob and not expired.
+
+    A missing cookie must fail: SameSite=Lax withholds it on cross-site POSTs,
+    so accepting the token alone would allow login CSRF.
 
     Args:
         token: CSRF token from the form submission.
@@ -60,15 +77,14 @@ def _validate_csrf_token(token: str, cookie: str = "") -> bool:
     Returns:
         True if both checks pass.
     """
-    if not token:
+    if not token or not cookie:
         return False
-    if cookie and not hmac.compare_digest(token, cookie):
+    # compare_digest raises TypeError on non-ASCII str.
+    if not (token.isascii() and cookie.isascii()):
         return False
-    try:
-        _csrf_serializer.loads(token, max_age=_CSRF_MAX_AGE)
-        return True
-    except Exception:
+    if not hmac.compare_digest(token, cookie):
         return False
+    return _is_signed_csrf_token(token)
 
 
 def _get_client_ip(request: Request) -> str:
@@ -99,7 +115,7 @@ async def login_page(request: Request) -> Response:
     # already embedded in the visible login form. The user then gets
     # "CSRF validation failed" on submit despite doing nothing wrong.
     existing_cookie = request.cookies.get("csrf_token")
-    if existing_cookie is not None and _validate_csrf_token(existing_cookie):
+    if existing_cookie is not None and _is_signed_csrf_token(existing_cookie):
         csrf_token = existing_cookie
         needs_cookie = False
     else:

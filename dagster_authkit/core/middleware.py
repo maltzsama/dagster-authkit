@@ -71,14 +71,16 @@ class DagsterAuthMiddleware:
 
     WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 
-    def __init__(self, app: ASGIApp):
+    def __init__(self, app: ASGIApp, path_prefix: str = ""):
         """
         Initialise the authentication middleware.
 
         Args:
             app: Inner ASGI application (the Dagster webserver).
+            path_prefix: Dagster's ``--path-prefix``, which the GraphQL route sits under.
         """
         self.app = app
+        self._graphql_path = f"{path_prefix}/graphql"
 
         self.is_proxy_mode = config.AUTH_BACKEND == "proxy"
 
@@ -124,11 +126,27 @@ class DagsterAuthMiddleware:
     async def _handle_websocket(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "/")
 
-        if self._is_public_path(path):
+        # Like HTTP, proxy mode has no public paths: every connection must come
+        # from a trusted proxy, otherwise /auth/* and /static/* would bypass it.
+        if self._is_public_path(path) and not self.is_proxy_mode:
             await self.app(scope, receive, send)
             return
 
         if self.is_proxy_mode:
+            # Same trust check as HTTP: proxy auth headers are only honoured
+            # when the connection comes from a trusted proxy IP. Without this
+            # any client that can reach the pod could spoof the headers.
+            client = scope.get("client")
+            client_ip = client[0] if client else None
+            if not self._is_trusted_proxy_ip(client_ip):
+                await send(
+                    {
+                        "type": "websocket.close",
+                        "code": _WS_CLOSE_UNAUTHORIZED,
+                        "reason": "Untrusted proxy",
+                    }
+                )
+                return
             user = self._get_user_from_ws_scope(scope)
         else:
             user = self._get_authenticated_user_from_scope(scope)
@@ -154,7 +172,9 @@ class DagsterAuthMiddleware:
     async def _handle_http(self, scope: Scope, receive: Receive, send: Send) -> None:
         send = self._inject_headers_send(send)
         request = Request(scope, receive)
-        path = request.url.path
+        # The path the router matches on; request.url is rebuilt from the Host header.
+        path = scope["path"]
+        is_graphql = path == self._graphql_path
         method = request.method
 
         if method == "OPTIONS":
@@ -206,7 +226,7 @@ class DagsterAuthMiddleware:
             user = self._get_authenticated_user(request) or self._get_service_token_user(request)
             if not user:
                 if (
-                    path == "/graphql"
+                    is_graphql
                     or request.headers.get("x-requested-with") == "XMLHttpRequest"
                     or self._has_service_token_header(request)
                 ):
@@ -216,11 +236,21 @@ class DagsterAuthMiddleware:
                 await response(scope, receive, send)
                 return
 
+        # --- GraphQL query in the URL ---
+        # Dagster reads the query from the URL for GET, and for any POST that is
+        # neither application/json nor application/graphql. The RBAC check and the
+        # run tagging below only see the JSON body, so mutations must come that way.
+        if is_graphql:
+            response = self._reject_mutation_in_url(request, user)
+            if response:
+                await response(scope, receive, send)
+                return
+
         # --- RBAC: GraphQL HTTP mutations ---
         downstream_receive = receive
         new_content_length: Optional[int] = None
 
-        if path == "/graphql" and method == "POST":
+        if is_graphql and method == "POST":
             body = await request.body()
             graphql_data = self._parse_json(body)
             queries = self._normalize_graphql_items(graphql_data)
@@ -265,7 +295,7 @@ class DagsterAuthMiddleware:
                     )
 
                     if required_role and not user.can(required_role):
-                        self._log_denied(user, mutation_name, required_role)
+                        self._log_denied(user, mutation_name, required_role, path=path)
                         track_rbac_decision(False, user.role.name)
                         response = self._generate_dagster_error_response(
                             user, mutation_name, required_role
@@ -340,6 +370,46 @@ class DagsterAuthMiddleware:
         scope["state"].user = user
 
         await self._passthrough(scope, downstream_receive, send)
+
+    def _reject_mutation_in_url(self, request: Request, user: AuthUser) -> Optional[Response]:
+        """Return an error response if the URL query string carries a GraphQL mutation."""
+        query_str = request.query_params.get("query")
+        if not query_str:
+            return None
+
+        mutation_names = GraphQLMutationAnalyzer.extract_mutation_names(
+            query_str, operation_name=request.query_params.get("operationName") or None
+        )
+        if not mutation_names:
+            return None
+
+        if _SENTINEL_UNPARSEABLE in mutation_names:
+            logger.warning(f"Rejected unparseable GraphQL query from {user.username}")
+            return Response(
+                content='{"errors":[{"message":"Invalid GraphQL query"}]}',
+                status_code=400,
+                media_type="application/json",
+            )
+
+        logger.warning(
+            f"Rejected mutation in the URL from {user.username}: {sorted(mutation_names)}"
+        )
+        log_access_control(
+            user.username,
+            request.method,
+            self._graphql_path,
+            False,
+            [user.role.name],
+            "MUTATION_IN_URL",
+        )
+        track_rbac_decision(False, user.role.name)
+        is_post = request.method == "POST"
+        return Response(
+            content='{"errors":[{"message":"Mutations must be sent as a JSON POST body"}]}',
+            status_code=400 if is_post else 405,
+            headers=None if is_post else {"Allow": "POST"},
+            media_type="application/json",
+        )
 
     async def _passthrough(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Pass the request to the inner app. send is already wrapped with security headers."""
@@ -502,12 +572,27 @@ class DagsterAuthMiddleware:
         return path in self.PUBLIC_PATHS or any(path.startswith(p) for p in self.PUBLIC_PREFIXES)
 
     def _is_request_from_trusted_proxy(self, request: Request) -> bool:
+        client_ip = request.client.host if request.client else None
+        return self._is_trusted_proxy_ip(client_ip)
+
+    @staticmethod
+    def _is_trusted_proxy_ip(client_ip: Optional[str]) -> bool:
+        """
+        Shared proxy trust check for HTTP and WebSocket connections.
+
+        Args:
+            client_ip: Peer IP of the connection (ASGI ``scope["client"][0]``),
+                       or None when it cannot be determined.
+
+        Returns:
+            True if the peer is a trusted proxy (or TRUST_ALL is set and no
+            trusted IPs are configured), False otherwise.
+        """
         trusted = config.DAGSTER_AUTH_PROXY_TRUSTED_IPS
         if not trusted:
             # No IPs configured -- config validation prevents this unless
             # TRUST_ALL is explicitly set (opt-in to the insecure default).
             return config.DAGSTER_AUTH_PROXY_TRUST_ALL
-        client_ip = request.client.host if request.client else None
         if client_ip is None:
             logger.warning("Cannot determine client IP for proxy trust check")
             return False

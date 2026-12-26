@@ -26,10 +26,18 @@ class TestCsrfDoubleSubmit:
         token_b = _generate_csrf_token()
         assert _validate_csrf_token(token_a, cookie=token_b) is False
 
-    def test_validate_token_without_cookie_skips_check(self):
-        """Sem cookie passado, só valida assinatura (backward compat)."""
+    def test_validate_token_with_empty_cookie(self):
+        """Token assinado sem cookie → inválido."""
         token = _generate_csrf_token()
-        assert _validate_csrf_token(token) is True
+        assert _validate_csrf_token(token, cookie="") is False
+
+    @pytest.mark.parametrize(
+        "token,cookie",
+        [("tókén", "abc"), ("abc", "tókén"), ("tókén", "tókén")],
+    )
+    def test_validate_non_ascii_input(self, token, cookie):
+        """Entrada não ASCII → inválido, sem TypeError."""
+        assert _validate_csrf_token(token, cookie=cookie) is False
 
     def test_validate_empty_token(self):
         """Token vazio → inválido."""
@@ -140,6 +148,44 @@ class TestCsrfDoubleSubmit:
 
         assert response.status_code == 302
         assert "error=Invalid+request" in str(response.headers.get("location", ""))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "cookies",
+        [{}, {"csrf_token": ""}, {"csrf_token": "tókén"}],
+        ids=["missing", "empty", "non-ascii"],
+    )
+    async def test_process_login_rejects_unusable_cookie(self, cookies):
+        """Login CSRF: um token assinado válido sem o cookie não pode logar."""
+        from dagster_authkit.api.routes import process_login
+
+        request = MagicMock()
+        request.form = AsyncMock(
+            return_value={
+                "username": "admin",
+                "password": "admin",
+                "csrf_token": _generate_csrf_token(),
+                "next": "/",
+            }
+        )
+        request.cookies = cookies
+        request.client.host = "127.0.0.1"
+
+        with (
+            patch("dagster_authkit.api.routes.get_rate_limiter") as mock_rl,
+            patch("dagster_authkit.api.routes.get_backend") as mock_get_backend,
+            patch("dagster_authkit.api.routes.sessions") as mock_sessions,
+        ):
+            mock_rl.return_value.check_and_record.return_value = (False, 1)
+            mock_sessions.create.return_value = "fake-session-token"
+
+            response = await process_login(request)
+
+        assert response.status_code == 302
+        assert "error=Invalid+request." in response.headers.get("location", "")
+        assert "set-cookie" not in response.headers
+        mock_get_backend.assert_not_called()
+        mock_sessions.create.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_process_login_accepts_matching_cookie(self):
