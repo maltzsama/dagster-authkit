@@ -83,11 +83,11 @@ dev = [
     "build>=0.10.0",
     # Bounded to the minor series, matching the CI lint job: a ruff minor can
     # change formatter output and break `ruff format --check` on every branch.
-    "ruff>=0.14.14,<0.15"
+    "ruff>=0.14.14,<0.18"
 ]
 
 # Tool-specific extras (mirror Dagster convention)
-ruff = ["ruff>=0.14.14,<0.15"]
+ruff = ["ruff>=0.14.14,<0.18"]
 mypy = ["mypy>=1.0.0"]
 pyright = ["pyright>=1.1.0"]
 test = [
